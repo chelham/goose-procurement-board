@@ -135,31 +135,12 @@ const server = http.createServer(async (req, res) => {
         actor: session.name,
       });
 
-      let feishuResult = null;
-      if (
-        body.stage &&
-        body.stage !== resUpd.prev.stage &&
-        MILESTONE_STAGES.has(body.stage) &&
-        shouldPushManualStage() &&
-        isFeishuConfigured()
-      ) {
-        const db = loadDb();
-        const order = (db.cache.orders || []).find((o) => o.key === resUpd.key);
-        if (order) {
-          feishuResult = await sendManualMilestoneCard({
-            order,
-            stageLabel: STAGE_LABELS[body.stage],
-            actor: session.name,
-            eta: resUpd.record.eta,
-            note: resUpd.record.note,
-          });
-        }
-      }
-
+      // Per-edit Feishu push is intentionally disabled to prevent chat spam.
+      // Buyers batch-update orders and push one grouped summary card via POST /api/feishu/summary.
       return sendJson(res, 200, {
         ok: true,
         record: resUpd.record,
-        feishuPushed: Boolean(feishuResult?.ok),
+        feishuPushed: false,
       });
     }
 

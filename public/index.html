@@ -313,14 +313,14 @@
       sort: 'date_asc',    // date_asc (default!) | date_desc | eta_asc | wait_desc | num_asc
       q: '',
       showOver90: false,   // 默认隐藏 >3 个月（>90天）的老单！
-      hideTail: false,     // 可选隐藏工厂零星尾差单
+      hideTail: true,      // 默认隐藏工厂零星尾差单（待到≤10件且已到≥90%）
       barMode: 'age',      // age | season
       logTab: 'audit',     // audit | push
       loginMode: 'buyer',
       demoEdit: false,     // 仅离线预览模式演示采购编辑视角
       pushOnlyToday: false,
       pushOver90: false,
-      pushHideTail: false,
+      pushHideTail: true,
     };
 
     function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
@@ -436,7 +436,7 @@
       const feishuTag = BOARD.feishuConfigured
         ? '<span class="tag tag-ok">📨 飞书推送已连通</span>'
         : '<span class="tag tag-n">📨 飞书未配置</span>';
-      topSub.textContent = syncTxt + ' · 默认按「下单时间从早到晚」排序 · 默认隐藏 >90 天老单';
+      topSub.textContent = syncTxt + ' · 默认按「下单时间从早到晚」排序 · 默认隐藏 >90 天老单与尾差单';
 
       const todayEditsCnt = (BOARD.orders || []).filter(function (o) { return o.updatedAt && o.updatedAt.slice(0, 10) === todayStr(); }).length;
       if (EMBEDDED_DATA) {
