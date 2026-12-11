@@ -5,8 +5,9 @@ export function isFeishuConfigured() {
   return Boolean(String(process.env.FEISHU_WEBHOOK_URL || '').trim());
 }
 
+// Default false: buyers batch-edit on the board and click "一键汇总推飞书" instead of spamming per edit
 export function shouldPushManualStage() {
-  return String(process.env.FEISHU_PUSH_ON_MANUAL_STAGE || 'true').toLowerCase() !== 'false';
+  return String(process.env.FEISHU_PUSH_ON_MANUAL_STAGE || 'false').toLowerCase() === 'true';
 }
 
 function buildSignPayload() {
@@ -52,7 +53,122 @@ function nowCnTime() {
   return new Date().toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
 }
 
+// Ordered by operational urgency (closest to warehouse arrival first)
+const SUMMARY_STAGE_ORDER = [
+  { id: 'arrived',    title: '✅ 已到货（采购标记）', maxLines: 20 },
+  { id: 'shipped_cn', title: '🛣️ 已发国内仓',        maxLines: 20 },
+  { id: 'ready_ship', title: '🚚 待发货',            maxLines: 20 },
+  { id: 'packing',    title: '📦 质检/包装',         maxLines: 15 },
+  { id: 'producing',  title: '🏭 生产中',            maxLines: 15 },
+  { id: 'scheduling', title: '📅 排单中',            maxLines: 15 },
+  { id: 'ordered',    title: '📝 已下单（待排单）',   maxLines: 10 },
+];
+
 // STRICTLY ZERO PRICE / COST / AMOUNT FIELDS IN ALL FEISHU MESSAGES
+export async function sendStatusSummaryCard({ orders = [], actor = '采购员', onlyTodayUpdated = false, baseDate = '' }) {
+  const today = baseDate || new Date().toISOString().slice(0, 10);
+  const totalCount = orders.length;
+  const totalWait = orders.reduce((s, o) => s + Number(o.wait || 0), 0);
+
+  if (totalCount === 0) {
+    return { ok: false, detail: '当前筛选条件下没有可汇总推送的订单' };
+  }
+
+  // 1. Top overview summary line by status
+  const byStage = new Map();
+  for (const st of SUMMARY_STAGE_ORDER) byStage.set(st.id, []);
+  const overdueEta = [];
+
+  for (const o of orders) {
+    const bucket = byStage.get(o.stage) || byStage.get('ordered');
+    bucket.push(o);
+    if (o.eta && o.eta < today && o.stage !== 'arrived') {
+      overdueEta.push(o);
+    }
+  }
+
+  const overviewBadges = SUMMARY_STAGE_ORDER
+    .map((st) => {
+      const list = byStage.get(st.id) || [];
+      if (!list.length) return null;
+      const qty = list.reduce((s, o) => s + Number(o.wait || 0), 0);
+      return `${st.title}：**${list.length}单** (${qty}件)`;
+    })
+    .filter(Boolean);
+
+  const elements = [
+    {
+      tag: 'markdown',
+      content: `**总计：${totalCount} 单 · 待到货 ${totalWait.toLocaleString('en-US')} 件**（由 **${actor}** 汇总推送${onlyTodayUpdated ? ' · 仅含今日更新' : ''}）\n${overviewBadges.join(' ｜ ')}`,
+    },
+  ];
+
+  // 2. Highlight overdue-ETA alert section if any
+  if (overdueEta.length > 0) {
+    const ovLines = overdueEta.slice(0, 10).map((o) => {
+      const owner = o.principal && o.principal !== '未分配' ? `｜${o.principal}` : '';
+      return `• **${o.code}** \`${o.sku}\`｜待到 **${o.wait}** 件｜原预计 **${o.eta}**（已超期）${owner}${o.note ? `｜${o.note}` : ''}`;
+    });
+    if (overdueEta.length > 10) ovLines.push(`… 另有 ${overdueEta.length - 10} 单已超预计到货日`);
+    elements.push({ tag: 'hr' });
+    elements.push({
+      tag: 'markdown',
+      content: `⚠️ **已超预计到货提醒（${overdueEta.length} 单）**\n${ovLines.join('\n')}`,
+    });
+  }
+
+  // 3. Grouped detail sections by status
+  for (const st of SUMMARY_STAGE_ORDER) {
+    const list = byStage.get(st.id) || [];
+    if (!list.length) continue;
+    const stQty = list.reduce((s, o) => s + Number(o.wait || 0), 0);
+    const lines = list.slice(0, st.maxLines).map((o) => {
+      const od = o.orderDate ? o.orderDate.slice(5) : '-';
+      const eta = o.eta ? `｜预计 **${o.eta.slice(5)}**` : '';
+      const owner = o.principal && o.principal !== '未分配' ? `｜${o.principal}` : '';
+      const note = o.note ? `｜${o.note}` : '';
+      return `• **${o.code}** \`${o.sku}\`（${od}下单）｜待到 **${o.wait}**/${o.qty}件${eta}${owner}${note}`;
+    });
+    if (list.length > st.maxLines) {
+      lines.push(`… 其余 **${list.length - st.maxLines}** 单请打开内网采购看板查看`);
+    }
+    elements.push({ tag: 'hr' });
+    elements.push({
+      tag: 'markdown',
+      content: `**${st.title}（${list.length} 单 · ${stQty.toLocaleString('en-US')} 件）**\n${lines.join('\n')}`,
+    });
+  }
+
+  elements.push({ tag: 'hr' });
+  elements.push({
+    tag: 'note',
+    elements: [
+      { tag: 'plain_text', content: `公司采购物流跟进看板 · ${nowCnTime()} · 已隐藏全部价格` },
+    ],
+  });
+
+  const card = {
+    msg_type: 'interactive',
+    card: {
+      config: { wide_screen_mode: true },
+      header: {
+        template: overdueEta.length > 0 ? 'orange' : 'blue',
+        title: {
+          tag: 'plain_text',
+          content: `📋 采购物流进度汇总（${totalCount} 单 · 待到 ${totalWait.toLocaleString('en-US')} 件）`,
+        },
+      },
+      elements,
+    },
+  };
+
+  return postToFeishu(card, {
+    type: 'status_summary',
+    title: `${actor} 汇总推送 ${totalCount}单 (${totalWait}件)`,
+  });
+}
+
+// Batched automatic arrival card when Lingxing background sync detects new warehouse receiving
 export async function sendArrivalCard(items = []) {
   if (!items.length) return { ok: false, skipped: true };
   const totalDelta = items.reduce((s, x) => s + Number(x.delta || 0), 0);
@@ -71,7 +187,7 @@ export async function sendArrivalCard(items = []) {
       config: { wide_screen_mode: true },
       header: {
         template: 'green',
-        title: { tag: 'plain_text', content: `📦 采购到货通知（实收入库 +${totalDelta} 件 / ${items.length} 笔）` },
+        title: { tag: 'plain_text', content: `📦 采购到货汇总通知（领星实收入库 +${totalDelta} 件 / ${items.length} 笔）` },
       },
       elements: [
         { tag: 'markdown', content: lines.join('\n\n') },
@@ -87,7 +203,7 @@ export async function sendArrivalCard(items = []) {
   };
   return postToFeishu(card, {
     type: 'erp_arrival',
-    title: `实收入库 +${totalDelta}件 (${items.length}笔)`,
+    title: `实收入库汇总 +${totalDelta}件 (${items.length}笔)`,
   });
 }
 
@@ -145,7 +261,7 @@ export async function sendTestCard(actor = '管理员') {
       elements: [
         {
           tag: 'markdown',
-          content: `飞书群机器人已连通！\n• 触发人：**${actor}**\n• 后续当领星检测采购单新增入库到货，或采购将订单推进至「待发货 / 已发国内仓 / 已到货」时，将自动推送通知到本群。\n• 全程**严格隐藏采购单价与金额**。`,
+          content: `飞书群机器人已连通！\n• 触发人：**${actor}**\n• 采购每天在网页改完所有订单后，点击右上角 **「📨 一键汇总推飞书」**，即可按状况分组发出 1 条汇总卡片（不刷屏）。\n• 领星后台检测到实收入库新增时，也会自动合并推送到货汇总卡片。\n• 全程**严格隐藏采购单价与金额**。`,
         },
         {
           tag: 'note',

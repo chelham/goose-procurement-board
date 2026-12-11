@@ -5,7 +5,7 @@ import { ROOT_DIR, getLanAddresses } from './env.mjs';
 import { getSession, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.mjs';
 import { loadDb, updatePoTrack } from './store.mjs';
 import { ProcurementSyncService } from './syncService.mjs';
-import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendTestCard } from './feishu.mjs';
+import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3500);
@@ -172,7 +172,43 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, r.ok ? 200 : 500, { ...r, board: syncService.getBoardPayload(session) });
     }
 
-    // 7. Buyer-only: Send Feishu test card
+    // 7. Buyer-only: One-click grouped summary push to Feishu (replaces noisy per-edit pushes!)
+    if (req.method === 'POST' && pathname === '/api/feishu/summary') {
+      if (!session.canEdit) {
+        return sendJson(res, 403, { ok: false, error: '仅采购登录后可一键汇总推送飞书' });
+      }
+      const body = await readJsonBody(req);
+      const onlyTodayUpdated = Boolean(body.onlyTodayUpdated);
+      const includeOver90 = Boolean(body.includeOver90);
+      const hideTail = Boolean(body.hideTail);
+      const payload = syncService.getBoardPayload(session);
+      const today = payload.baseDate;
+      const todayMs = new Date(today + 'T00:00:00Z').getTime();
+
+      const filtered = (payload.orders || []).filter((o) => {
+        if (!includeOver90 && o.orderDate) {
+          const age = Math.round((todayMs - new Date(o.orderDate + 'T00:00:00Z').getTime()) / 86400000);
+          if (age > 90) return false;
+        }
+        if (hideTail && o.qty > 0 && o.wait <= 10 && (o.arrived / o.qty) >= 0.9) return false;
+        if (onlyTodayUpdated && !(o.updatedAt && o.updatedAt.slice(0, 10) === today)) return false;
+        return true;
+      });
+
+      if (!filtered.length) {
+        return sendJson(res, 400, { ok: false, detail: onlyTodayUpdated ? '今天还没有修改过任何订单，请取消勾选「仅推今日更新」或先更新订单' : '当前条件下没有可推送的未到货订单' });
+      }
+
+      const r = await sendStatusSummaryCard({
+        orders: filtered,
+        actor: session.name,
+        onlyTodayUpdated,
+        baseDate: today,
+      });
+      return sendJson(res, r.ok ? 200 : 400, { ...r, pushedCount: filtered.length });
+    }
+
+    // 8. Buyer-only: Send Feishu test card
     if (req.method === 'POST' && pathname === '/api/feishu/test') {
       if (!session.canEdit) {
         return sendJson(res, 403, { ok: false, error: '仅采购登录后可测试飞书推送' });
