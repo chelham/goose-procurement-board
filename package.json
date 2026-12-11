@@ -1,0 +1,14 @@
+{
+  "name": "goose-procurement-board",
+  "version": "1.0.0",
+  "description": "公司内部采购物流跟进协同看板（局域网部署 · 采购编辑/全员只读 · 隐藏价格 · 领星只读同步 · 飞书群到货推送）",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.mjs",
+    "update": "node server/updater.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

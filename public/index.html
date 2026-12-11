@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>采购物流跟进看板 · 公司内部协同（隐藏价格 · 飞书到货推送）</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #F5F4F0;
+      --surface: #FFFFFF;
+      --subtle: #F7F6F2;
+      --line: #E5E2D9;
+      --line-s: #D2CEC2;
+      --ink: #111317;
+      --ink2: #343A46;
+      --ink3: #666F7F;
+      --ac: #0D7A6F;
+      --ac-bg: #E6F4F1;
+      --ok: #067647;
+      --ok-bg: #ECFDF3;
+      --wn: #B54708;
+      --wn-bg: #FFFAEB;
+      --dg: #B42318;
+      --dg-bg: #FEF3F2;
+      --in: #1D4ED8;
+      --in-bg: #EFF6FF;
+      --r: 12px;
+      --sh: 0 1px 2px rgba(17, 19, 23, 0.05);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; min-height: 100%; background: var(--bg); color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 13px; line-height: 1.45; -webkit-font-smoothing: antialiased;
+    }
+    button, input, select { font-family: inherit; color: var(--ink); }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .b { font-weight: 700; color: var(--ink); }
+    .sub { font-size: 12px; color: var(--ink3); }
+    .tok { color: var(--ok); }
+    .tw { color: var(--wn); }
+    .td { color: var(--dg); }
+    .tt { color: var(--ac); }
+
+    /* HEADER */
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line);
+      padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 34px; height: 34px; border-radius: 10px; background: var(--ac); color: #FFF;
+      display: grid; place-items: center; font-size: 17px; font-weight: 800; flex-shrink: 0;
+    }
+    .brand-t { font-size: 16px; font-weight: 800; color: var(--ink); letter-spacing: -0.01em; }
+    .brand-s { font-size: 11.5px; color: var(--ink3); }
+
+    .wrap { width: 100%; max-width: 100%; padding: 14px 20px 28px; display: flex; flex-direction: column; gap: 12px; }
+    .row-b { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .row-w { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* CARDS & GRIDS */
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--sh); }
+    .c-head {
+      padding: 11px 15px; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .c-head h2 { font-size: 13.5px; font-weight: 700; color: var(--ink); }
+    .c-pad { padding: 14px 16px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .viz-grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 12px; }
+    .stat-box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 11px 14px; box-shadow: var(--sh); }
+    .stat-box .l { font-size: 11.5px; color: var(--ink3); font-weight: 600; }
+    .stat-box .v { font-size: 20px; font-weight: 800; margin-top: 3px; color: var(--ink); }
+
+    /* BUTTONS, PILLS, INPUTS */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line-s);
+      background: var(--surface); color: var(--ink); font-size: 12.5px; font-weight: 600;
+      cursor: pointer; transition: all .12s; white-space: nowrap;
+    }
+    .btn:hover { background: var(--subtle); border-color: #BDB8A8; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+    .btn-p { background: var(--ac); border-color: var(--ac); color: #FFF; }
+    .btn-p:hover { background: #0A635A; border-color: #0A635A; }
+    .btn-soft { background: var(--ac-bg); border-color: #A7DDD4; color: var(--ac); }
+    .btn-soft:hover { background: #D5EFEA; }
+    .btn-ghost { background: transparent; border-color: transparent; color: var(--ink2); }
+    .btn-ghost:hover { background: var(--subtle); border-color: var(--line); }
+
+    .pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--line); background: var(--surface); color: var(--ink2);
+      font-size: 12px; font-weight: 600; cursor: pointer; transition: all .1s;
+    }
+    .pill:hover { border-color: var(--line-s); background: var(--subtle); }
+    .pill.on { background: var(--ink); border-color: var(--ink); color: #FFF; }
+    .pill.on-ac { background: var(--ac); border-color: var(--ac); color: #FFF; }
+    .pill.on-dg { background: var(--dg); border-color: var(--dg); color: #FFF; }
+    .pcnt { font-size: 11px; opacity: .82; font-weight: 700; }
+
+    .ctl {
+      border: 1px solid var(--line-s); border-radius: 7px; background: var(--surface);
+      padding: 5px 8px; font-size: 12px; color: var(--ink); outline: none;
+    }
+    .ctl:focus { border-color: var(--ac); box-shadow: 0 0 0 2px rgba(13, 122, 111, 0.14); }
+
+    .tag {
+      display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 6px;
+      font-size: 11.5px; font-weight: 700; white-space: nowrap;
+    }
+    .tag-n { background: #EFECE4; color: var(--ink2); }
+    .tag-ac { background: var(--ac-bg); color: var(--ac); }
+    .tag-ok { background: var(--ok-bg); color: var(--ok); }
+    .tag-wn { background: var(--wn-bg); color: var(--wn); }
+    .tag-dg { background: var(--dg-bg); color: var(--dg); }
+    .tag-in { background: var(--in-bg); color: var(--in); }
+
+    /* VISUALIZATION */
+    .donut-wrap { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .donut-legend { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 5px; }
+    .leg-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 4px 8px; border-radius: 7px; cursor: pointer; transition: background .1s;
+    }
+    .leg-row:hover { background: var(--subtle); }
+    .leg-row.on { background: var(--ac-bg); box-shadow: inset 0 0 0 1px #9BD7CC; }
+    .leg-dot { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+    .hbar-row {
+      display: flex; align-items: center; gap: 9px; padding: 5px 6px; border-radius: 7px;
+      cursor: pointer; transition: background .1s;
+    }
+    .hbar-row:hover { background: var(--subtle); }
+    .hbar-row.on { background: var(--ac-bg); box-shadow: inset 0 0 0 1px #9BD7CC; }
+    .hbar-l { width: 92px; font-size: 12px; font-weight: 600; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hbar-tr { flex: 1; height: 14px; background: #EFECE4; border-radius: 5px; overflow: hidden; }
+    .hbar-f { height: 100%; border-radius: 5px; transition: width .2s; }
+    .hbar-v { width: 112px; text-align: right; font-size: 11.5px; color: var(--ink2); white-space: nowrap; }
+
+    /* TABLE */
+    .tw { overflow: auto; width: 100%; }
+    table.ct { width: 100%; border-collapse: separate; border-spacing: 0; }
+    table.ct th {
+      position: sticky; top: 0; z-index: 4; background: var(--subtle);
+      text-align: left; padding: 9px 11px; font-size: 11.5px; font-weight: 700; color: var(--ink2);
+      border-bottom: 1px solid var(--line-s); white-space: nowrap;
+    }
+    table.ct td {
+      padding: 9px 11px; border-bottom: 1px solid var(--line); vertical-align: middle; color: var(--ink);
+    }
+    table.ct tbody tr:hover td { background: #FAF9F5; }
+    .th { border-radius: 7px; object-fit: cover; border: 1px solid var(--line); background: #FFF; flex-shrink: 0; }
+    .thp {
+      border-radius: 7px; border: 1px dashed var(--line-s); background: var(--subtle);
+      display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--ink3); flex-shrink: 0;
+    }
+    .pbar { height: 6px; background: #EAE6DC; border-radius: 999px; overflow: hidden; width: 92px; }
+    .pbar-f { height: 100%; background: var(--ac); border-radius: 999px; }
+    .empty { padding: 36px 18px; text-align: center; color: var(--ink3); }
+    .empty b { display: block; color: var(--ink); font-size: 14px; margin-bottom: 4px; }
+
+    /* MODALS / DRAWER / LIGHTBOX */
+    .modal-bg {
+      position: fixed; inset: 0; z-index: 60; background: rgba(17, 19, 23, 0.45);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      width: min(440px, 96vw); background: var(--surface); border-radius: 14px;
+      border: 1px solid var(--line); box-shadow: 0 20px 50px rgba(0,0,0,.2); overflow: hidden;
+    }
+    .db {
+      position: fixed; inset: 0; z-index: 55; background: rgba(17, 19, 23, 0.36);
+      display: none; justify-content: flex-end;
+    }
+    .db.open { display: flex; }
+    .dp {
+      width: min(640px, 96vw); height: 100%; background: var(--bg);
+      display: flex; flex-direction: column; overflow: hidden; box-shadow: -8px 0 32px rgba(0,0,0,.15);
+    }
+    .dh {
+      padding: 13px 16px; background: var(--surface); border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .dp-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+    .lb {
+      position: fixed; inset: 0; z-index: 80; background: rgba(17, 19, 23, 0.72);
+      display: none; align-items: center; justify-content: center; padding: 20px;
+    }
+    .lb.open { display: flex; }
+    .lbc { background: #FFF; padding: 14px; border-radius: 12px; text-align: center; max-width: 92vw; }
+    .lbc img { max-width: 78vw; max-height: 74vh; border-radius: 8px; display: block; margin: 0 auto; }
+    .toast {
+      position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(16px);
+      background: #111317; color: #FFF; padding: 8px 16px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 600; opacity: 0; pointer-events: none; transition: all .18s; z-index: 90;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 1120px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .viz-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">🚚</div>
+      <div>
+        <div class="brand-t">采购物流跟进看板 <span class="tag tag-ac" style="font-size:10.5px;vertical-align:1px">已隐藏价格</span></div>
+        <div class="brand-s" id="topSub">加载中...</div>
+      </div>
+    </div>
+    <div class="row-w" id="topActions"></div>
+  </header>
+
+  <main class="wrap" id="app"></main>
+
+  <!-- Buyer / Viewer Login Modal -->
+  <div id="loginModal" class="modal-bg" onclick="if(event.target===this) closeLoginModal()">
+    <div class="modal">
+      <div class="c-head">
+        <h2 id="loginTitle">🔑 采购编辑登录</h2>
+        <button class="btn btn-sm btn-ghost" onclick="closeLoginModal()">✕</button>
+      </div>
+      <div class="c-pad" style="display:flex;flex-direction:column;gap:12px">
+        <div class="sub" id="loginDesc">输入 .env 中配置的采购编辑口令，即可解锁全表状态修改、预计到货日设置与飞书推送测试。普通同事无需登录，默认即可只读查阅。</div>
+        <input id="loginPass" type="password" class="ctl" style="width:100%;padding:9px 11px;font-size:14px" placeholder="请输入口令..." onkeydown="if(event.key==='Enter') submitLogin()" />
+        <div id="loginErr" class="td" style="font-size:12px;display:none"></div>
+        <div class="row-b">
+          <span class="sub">仅保存在本机浏览器安全 Cookie</span>
+          <div class="row-w">
+            <button class="btn btn-sm" onclick="closeLoginModal()">取消</button>
+            <button class="btn btn-sm btn-p" onclick="submitLogin()">确认解锁</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Audit & Feishu Push Logs Drawer -->
+  <div id="logDrawer" class="db" onclick="if(event.target===this) closeLogDrawer()">
+    <div class="dp">
+      <div class="dh">
+        <div>
+          <div class="sub">协同留痕 &amp; 飞书到货通知</div>
+          <div class="b" style="font-size:15px">📜 操作日志与飞书推送记录</div>
+        </div>
+        <button class="btn btn-sm" onclick="closeLogDrawer()">✕ 关闭</button>
+      </div>
+      <div class="dp-body" id="logBody"></div>
+    </div>
+  </div>
+
+  <!-- Product Photo Lightbox -->
+  <div id="lb" class="lb" onclick="this.classList.remove('open')">
+    <div class="lbc" onclick="event.stopPropagation()">
+      <img id="lbImg" src="" alt="" />
+      <div id="lbCap" class="b" style="margin:10px 0 10px;font-size:13px"></div>
+      <button class="btn btn-sm" onclick="document.getElementById('lb').classList.remove('open')">关闭</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let EMBEDDED_DATA = null;
+    let BOARD = null;
+    let LOGS = { auditLog: [], pushHistory: [] };
+
+    const PO_STAGES = [
+      { id: 'ordered',    label: '📝 已下单',     short: '已下单',     tag: 'tag-n',  color: '#64748B' },
+      { id: 'scheduling', label: '📅 排单中',     short: '排单中',     tag: 'tag-in', color: '#3B82F6' },
+      { id: 'producing',  label: '🏭 生产中',     short: '生产中',     tag: 'tag-wn', color: '#F59E0B' },
+      { id: 'packing',    label: '📦 质检/包装',  short: '质检/包装',  tag: 'tag-wn', color: '#EA580C' },
+      { id: 'ready_ship', label: '🚚 待发货',     short: '待发货',     tag: 'tag-ac', color: '#0D7A6F' },
+      { id: 'shipped_cn', label: '🛣️ 已发国内仓', short: '已发国内仓', tag: 'tag-ac', color: '#6366F1' },
+      { id: 'arrived',    label: '✅ 已到货',     short: '已到货',     tag: 'tag-ok', color: '#10B981' },
+    ];
+
+    const AGE_BUCKETS = [
+      { id: '0_7',   label: '0～7 天',   min: 0,  max: 7,   color: '#10B981' },
+      { id: '8_15',  label: '8～15 天',  min: 8,  max: 15,  color: '#3B82F6' },
+      { id: '16_30', label: '16～30 天', min: 16, max: 30,  color: '#F59E0B' },
+      { id: '31_60', label: '31～60 天', min: 31, max: 60,  color: '#EA580C' },
+      { id: '61_90', label: '61～90 天', min: 61, max: 90,  color: '#DC2626' },
+      { id: '91p',   label: '>90 天老单', min: 91, max: 99999, color: '#7F1D1D' },
+    ];
+
+    const S = {
+      stage: 'all',        // all | stageId | need_eta
+      season: 'all',       // all | seasonId
+      ageBucket: 'all',    // all | bucketId
+      owner: 'all',        // all | principal
+      sort: 'date_asc',    // date_asc (default!) | date_desc | eta_asc | wait_desc | num_asc
+      q: '',
+      showOver90: false,   // 默认隐藏 >3 个月（>90天）的老单！
+      hideTail: false,     // 可选隐藏工厂零星尾差单
+      barMode: 'age',      // age | season
+      logTab: 'audit',     // audit | push
+      loginMode: 'buyer',
+      demoEdit: false,     // 仅离线预览模式演示采购编辑视角
+    };
+
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+    function jsq(s) { return esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")); }
+    function todayStr() { return (BOARD && BOARD.baseDate) ? BOARD.baseDate : new Date().toISOString().slice(0, 10); }
+    function addDaysYMD(offset) {
+      const base = new Date(todayStr() + 'T00:00:00Z');
+      return new Date(base.getTime() + offset * 86400000).toISOString().slice(0, 10);
+    }
+    function diffDaysYMD(targetYmd) {
+      if (!targetYmd || targetYmd.length < 10) return null;
+      const a = new Date(todayStr() + 'T00:00:00Z').getTime();
+      const b = new Date(targetYmd.slice(0, 10) + 'T00:00:00Z').getTime();
+      if (isNaN(a) || isNaN(b)) return null;
+      return Math.round((b - a) / 86400000);
+    }
+    function stageMeta(id) { return PO_STAGES.find(function (s) { return s.id === id; }) || PO_STAGES[0]; }
+    function fmtShortTime(iso) {
+      if (!iso) return '';
+      try {
+        const d = new Date(iso);
+        return String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      } catch (e) { return ''; }
+    }
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(window._t);
+      window._t = setTimeout(function () { el.classList.remove('show'); }, 2400);
+    }
+    function openLbUrl(u, cap) {
+      if (!u) return;
+      document.getElementById('lbImg').src = u;
+      document.getElementById('lbCap').textContent = cap || '';
+      document.getElementById('lb').classList.add('open');
+    }
+    function canEditNow() {
+      if (EMBEDDED_DATA) return S.demoEdit;
+      return Boolean(BOARD && BOARD.session && BOARD.session.canEdit);
+    }
+    function onSearchInp(fn) {
+      if (window._ime) return;
+      fn();
+      render();
+    }
+
+    // ==================== SVG VISUALIZATIONS ====================
+    function buildDonutSvg(stageStats, totalCount) {
+      const sz = 166, cx = 83, cy = 83, r = 60, sw = 24;
+      const C = 2 * Math.PI * r;
+      let acc = 0;
+      const segs = stageStats.filter(function (s) { return s.count > 0; }).map(function (s) {
+        const frac = totalCount > 0 ? s.count / totalCount : 0;
+        const dash = Math.max(2, frac * C);
+        const offset = -acc * C;
+        acc += frac;
+        const isSel = S.stage === s.id;
+        return '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="' + s.color + '" stroke-width="' + (isSel ? (sw + 4) : sw) + '" stroke-dasharray="' + dash.toFixed(2) + ' ' + C.toFixed(2) + '" stroke-dashoffset="' + offset.toFixed(2) + '" transform="rotate(-90 ' + cx + ' ' + cy + ')" style="cursor:pointer;transition:stroke-width .15s;opacity:' + (S.stage === 'all' || isSel ? '1' : '0.42') + '" onclick="toggleStageFilter(\'' + s.id + '\')"><title>' + esc(s.short) + '：' + s.count + '单 (' + s.waitQty + '件)</title></circle>';
+      });
+      const bgRing = '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="#EFECE4" stroke-width="' + sw + '" />';
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 ' + sz + ' ' + sz + '" style="flex-shrink:0">'
+        + bgRing + segs.join('')
+        + '<text x="' + cx + '" y="' + (cy - 4) + '" text-anchor="middle" font-size="22" font-weight="800" fill="#111317">' + totalCount + '</text>'
+        + '<text x="' + cx + '" y="' + (cy + 15) + '" text-anchor="middle" font-size="11" font-weight="600" fill="#666F7F">未到货单</text>'
+        + '</svg>';
+    }
+
+    function toggleStageFilter(id) {
+      S.stage = (S.stage === id) ? 'all' : id;
+      render();
+    }
+    function toggleAgeFilter(id) {
+      S.ageBucket = (S.ageBucket === id) ? 'all' : id;
+      render();
+    }
+    function toggleSeasonFilter(id) {
+      S.season = (S.season === id) ? 'all' : id;
+      render();
+    }
+
+    // ==================== MAIN RENDER ====================
+    function render() {
+      const app = document.getElementById('app');
+      const topSub = document.getElementById('topSub');
+      const topAct = document.getElementById('topActions');
+      if (!app) return;
+
+      // Focus preservation across re-renders
+      const ae = document.activeElement;
+      const fk = (ae && ae.getAttribute) ? ae.getAttribute('data-fk') : null;
+      let ss = null, se = null;
+      if (fk) { try { ss = ae.selectionStart; se = ae.selectionEnd; } catch (e) {} }
+
+      if (!BOARD) {
+        app.innerHTML = '<div class="card c-pad empty"><b>⏳ 正在连接内网采购物流服务...</b>首次启动会同步领星只读采购单与产品图库（约 3~5 秒）</div>';
+        return;
+      }
+      if (BOARD.locked) {
+        topSub.textContent = '需要公司查阅口令';
+        topAct.innerHTML = '<button class="btn btn-sm btn-p" onclick="openLoginModal(\'buyer\')">🔑 采购登录</button>';
+        app.innerHTML = '<div class="card c-pad" style="max-width:440px;margin:40px auto;display:flex;flex-direction:column;gap:12px">'
+          + '<div class="b" style="font-size:16px">🔒 请输入公司内部查阅口令</div>'
+          + '<div class="sub">输入全员查阅口令进入只读看板，或点击右上角「采购登录」进入编辑模式。</div>'
+          + '<input id="gatePass" type="password" class="ctl" style="padding:9px 11px;font-size:14px" placeholder="输入公司查阅口令..." onkeydown="if(event.key===\'Enter\') submitViewerGate()" />'
+          + '<button class="btn btn-p" onclick="submitViewerGate()">进入看板</button></div>';
+        return;
+      }
+
+      const editable = canEditNow();
+      const syncTxt = BOARD.lastSyncAt ? ('上次领星同步：' + fmtShortTime(BOARD.lastSyncAt)) : '尚未同步领星';
+      const feishuTag = BOARD.feishuConfigured
+        ? '<span class="tag tag-ok">📨 飞书推送已连通</span>'
+        : '<span class="tag tag-n">📨 飞书未配置</span>';
+      topSub.textContent = syncTxt + ' · 默认按「下单时间从早到晚」排序 · 默认隐藏 >90 天老单';
+
+      if (EMBEDDED_DATA) {
+        topAct.innerHTML = feishuTag
+          + '<span class="tag ' + (editable ? 'tag-ac' : 'tag-n') + '">' + (editable ? '✏️ 演示：采购编辑视角' : '👀 演示：全员只读视角') + '</span>'
+          + '<button class="btn btn-sm ' + (editable ? '' : 'btn-p') + '" onclick="S.demoEdit=!S.demoEdit;render();toast(S.demoEdit?\'已切换为【采购编辑视角】体验行内修改\':\'已切换回【全员只读视角】\')">' + (editable ? '切回只读视角' : '🔑 体验采购编辑视角') + '</button>';
+      } else if (editable) {
+        topAct.innerHTML = feishuTag
+          + '<span class="tag tag-ac">✏️ 采购编辑模式：' + esc(BOARD.session.name) + '</span>'
+          + '<button class="btn btn-sm btn-soft" onclick="triggerSync()" id="btnSync">🔄 同步领星</button>'
+          + '<button class="btn btn-sm" onclick="testFeishu()" id="btnFs">📨 测试飞书</button>'
+          + '<button class="btn btn-sm" onclick="openLogDrawer()">📜 日志</button>'
+          + '<button class="btn btn-sm btn-ghost" onclick="logoutBuyer()">退出编辑</button>';
+      } else {
+        topAct.innerHTML = feishuTag
+          + '<span class="tag tag-n">👀 全员只读模式（自动刷新）</span>'
+          + '<button class="btn btn-sm" onclick="openLogDrawer()">📜 日志</button>'
+          + '<button class="btn btn-sm btn-p" onclick="openLoginModal(\'buyer\')">🔑 采购登录</button>';
+      }
+
+      // Enrich all pending orders
+      const allOrders = (BOARD.orders || []).map(function (o) {
+        const ageRaw = diffDaysYMD(o.orderDate);
+        const waitDays = ageRaw == null ? 0 : Math.max(0, -ageRaw);
+        const dLeft = diffDaysYMD(o.eta);
+        const isOver90 = waitDays > 90;
+        const isTail = o.qty > 0 && o.wait <= 10 && (o.arrived / o.qty) >= 0.9;
+        const isOverdueEta = Boolean(o.eta && dLeft != null && dLeft < 0);
+        const st = stageMeta(o.stage);
+        const bucket = AGE_BUCKETS.find(function (b) { return waitDays >= b.min && waitDays <= b.max; }) || AGE_BUCKETS[AGE_BUCKETS.length - 1];
+        return Object.assign({}, o, { waitDays: waitDays, dLeft: dLeft, isOver90: isOver90, isTail: isTail, isOverdueEta: isOverdueEta, st: st, bucketId: bucket.id });
+      });
+
+      const over90Cnt = allOrders.filter(function (o) { return o.isOver90; }).length;
+      const tailCnt = allOrders.filter(function (o) { return (S.showOver90 || !o.isOver90) && o.isTail; }).length;
+
+      // Base pool after >90d & tail checkboxes (drives KPIs + Charts + Filter pills!)
+      const basePool = allOrders.filter(function (o) {
+        if (!S.showOver90 && o.isOver90) return false;
+        if (S.hideTail && o.isTail) return false;
+        if (S.owner !== 'all' && o.principal !== S.owner) return false;
+        return true;
+      });
+
+      // Owners list
+      const ownerSet = {};
+      allOrders.forEach(function (o) { if (o.principal && o.principal !== '未分配') ownerSet[o.principal] = true; });
+      const owners = Object.keys(ownerSet);
+
+      // Filtered table rows
+      const q = (S.q || '').trim().toLowerCase();
+      const fil = basePool.filter(function (o) {
+        if (S.stage === 'need_eta') { if (o.eta && !o.isOverdueEta) return false; }
+        else if (S.stage !== 'all' && o.stage !== S.stage) return false;
+        if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        if (S.ageBucket !== 'all' && o.bucketId !== S.ageBucket) return false;
+        return !q || (o.orderDate + ' ' + o.sn + ' ' + o.sku + ' ' + o.code + ' ' + o.shortNum + ' ' + o.cnName + ' ' + o.seasonName + ' ' + o.wh + ' ' + o.buyer + ' ' + o.principal + ' ' + o.note + ' ' + o.remark).toLowerCase().indexOf(q) !== -1;
+      }).sort(function (a, b) {
+        if (S.sort === 'date_desc') return (b.orderDate || '').localeCompare(a.orderDate || '') || b.sn.localeCompare(a.sn);
+        if (S.sort === 'eta_asc') return (a.eta || '9999-99-99').localeCompare(b.eta || '9999-99-99') || (a.orderDate || '').localeCompare(b.orderDate || '');
+        if (S.sort === 'wait_desc') return b.wait - a.wait || (a.orderDate || '').localeCompare(b.orderDate || '');
+        if (S.sort === 'num_asc') return a.sortNum - b.sortNum || (a.orderDate || '').localeCompare(b.orderDate || '');
+        return (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn);
+      });
+      window._exportRows = fil;
+
+      // KPIs on current filtered rows
+      let tWait = 0, tArr = 0, tQty = 0, over15 = 0, readyOrShip = 0, etaSet = 0, etaOver = 0;
+      const skuSet = new Set();
+      fil.forEach(function (o) {
+        skuSet.add(o.code);
+        tWait += o.wait; tArr += o.arrived; tQty += o.qty;
+        if (o.waitDays >= 15) over15++;
+        if (o.stage === 'ready_ship' || o.stage === 'shipped_cn') readyOrShip++;
+        if (o.eta) etaSet++;
+        if (o.isOverdueEta) etaOver++;
+      });
+
+      const kpiHtml = '<div class="kpi-grid">'
+        + '<div class="stat-box"><div class="l">📋 未到货采购单</div><div class="v tnum">' + fil.length + '<span class="sub"> 单</span></div><div class="sub">涉及 ' + skuSet.size + ' 款产品（已藏>90天:' + (S.showOver90 ? 0 : over90Cnt) + '单）</div></div>'
+        + '<div class="stat-box"><div class="l">🏭 待到货总件数</div><div class="v tnum tw">' + tWait.toLocaleString('en-US') + '<span class="sub"> 件</span></div><div class="sub">已到 ' + tArr.toLocaleString('en-US') + ' / 原采购 ' + tQty.toLocaleString('en-US') + '</div></div>'
+        + '<div class="stat-box"><div class="l">⏱️ 下单超 15 天未到</div><div class="v tnum ' + (over15 > 0 ? 'td' : 'tok') + '">' + over15 + '<span class="sub"> 单</span></div><div class="sub">优先催促工厂交期</div></div>'
+        + '<div class="stat-box"><div class="l">🚚 待发货 / 已发国内仓</div><div class="v tnum tt">' + readyOrShip + '<span class="sub"> 单</span></div><div class="sub">即将入库可准备发FBA</div></div>'
+        + '<div class="stat-box"><div class="l">📅 预计到货排期</div><div class="v tnum"><span class="tok">' + etaSet + '</span><span class="sub"> 已设</span>' + (etaOver > 0 ? (' / <span class="td">' + etaOver + '超期</span>') : '') + '</div><div class="sub">未设 ETA ' + (fil.length - etaSet) + ' 单</div></div>'
+        + '</div>';
+
+      // Visualization 1: Donut Chart by Order Stage (computed on basePool)
+      const stageStats = PO_STAGES.map(function (st) {
+        const list = basePool.filter(function (o) { return o.stage === st.id; });
+        return {
+          id: st.id, label: st.label, short: st.short, color: st.color, tag: st.tag,
+          count: list.length,
+          waitQty: list.reduce(function (s, o) { return s + o.wait; }, 0),
+        };
+      });
+      const donutCard = '<div class="card"><div class="c-head"><h2>🍩 订单状况分布（点击扇区/状态直接筛选）</h2>'
+        + (S.stage !== 'all' ? '<button class="btn btn-sm btn-ghost" onclick="S.stage=\'all\';render()">✕ 清除状态筛选</button>' : '<span class="sub">共 ' + basePool.length + ' 单未到货</span>')
+        + '</div><div class="c-pad"><div class="donut-wrap">'
+        + buildDonutSvg(stageStats, basePool.length)
+        + '<div class="donut-legend">'
+        + stageStats.map(function (st) {
+          const pct = basePool.length > 0 ? (st.count / basePool.length * 100).toFixed(1) : '0.0';
+          const on = S.stage === st.id;
+          return '<div class="leg-row ' + (on ? 'on' : '') + '" onclick="toggleStageFilter(\'' + st.id + '\')">'
+            + '<div class="row-w" style="gap:7px"><span class="leg-dot" style="background:' + st.color + '"></span><span class="b" style="font-size:12px">' + st.label + '</span></div>'
+            + '<div class="tnum" style="font-size:12px"><b>' + st.count + '单</b> <span class="sub">(' + pct + '% · ' + st.waitQty.toLocaleString('en-US') + '件)</span></div></div>';
+        }).join('')
+        + '</div></div></div></div>';
+
+      // Visualization 2: Horizontal Bar Chart (Wait Age vs Season 待到货)
+      let barsHtml = '';
+      if (S.barMode === 'season') {
+        const sMap = {};
+        basePool.forEach(function (o) {
+          if (!sMap[o.seasonId]) sMap[o.seasonId] = { id: o.seasonId, label: o.seasonName, count: 0, waitQty: 0 };
+          sMap[o.seasonId].count++;
+          sMap[o.seasonId].waitQty += o.wait;
+        });
+        const list = Object.values(sMap).sort(function (a, b) { return b.waitQty - a.waitQty; }).slice(0, 7);
+        const maxQty = Math.max(1, list[0] ? list[0].waitQty : 1);
+        barsHtml = list.map(function (it) {
+          const on = S.season === it.id;
+          return '<div class="hbar-row ' + (on ? 'on' : '') + '" onclick="toggleSeasonFilter(\'' + it.id + '\')">'
+            + '<div class="hbar-l">' + esc(it.label) + '</div>'
+            + '<div class="hbar-tr"><div class="hbar-f" style="width:' + (it.waitQty / maxQty * 100).toFixed(1) + '%;background:#0D7A6F"></div></div>'
+            + '<div class="hbar-v tnum"><b>' + it.waitQty.toLocaleString('en-US') + '件</b> · ' + it.count + '单</div></div>';
+        }).join('') || '<div class="empty">暂无数据</div>';
+      } else {
+        const list = AGE_BUCKETS.filter(function (b) { return S.showOver90 || b.id !== '91p'; }).map(function (b) {
+          const hit = basePool.filter(function (o) { return o.bucketId === b.id; });
+          return { id: b.id, label: b.label, color: b.color, count: hit.length, waitQty: hit.reduce(function (s, o) { return s + o.wait; }, 0) };
+        });
+        const maxCnt = Math.max(1, Math.max.apply(null, list.map(function (x) { return x.count; })));
+        barsHtml = list.map(function (it) {
+          const on = S.ageBucket === it.id;
+          return '<div class="hbar-row ' + (on ? 'on' : '') + '" onclick="toggleAgeFilter(\'' + it.id + '\')">'
+            + '<div class="hbar-l">' + esc(it.label) + '</div>'
+            + '<div class="hbar-tr"><div class="hbar-f" style="width:' + (it.count / maxCnt * 100).toFixed(1) + '%;background:' + it.color + '"></div></div>'
+            + '<div class="hbar-v tnum"><b>' + it.count + '单</b> · ' + it.waitQty.toLocaleString('en-US') + '件</div></div>';
+        }).join('');
+      }
+      const barCard = '<div class="card"><div class="c-head"><h2>📊 压单时长 &amp; 季节分布（点条形筛选）</h2>'
+        + '<div class="pills">'
+        + (S.ageBucket !== 'all' ? '<button class="btn btn-sm btn-ghost" onclick="S.ageBucket=\'all\';render()">✕ 清除时长</button>' : '')
+        + (S.season !== 'all' ? '<button class="btn btn-sm btn-ghost" onclick="S.season=\'all\';render()">✕ 清除季节</button>' : '')
+        + '<button class="pill ' + (S.barMode === 'age' ? 'on-ac' : '') + '" style="padding:3px 9px;font-size:11.5px" onclick="S.barMode=\'age\';render()">⏱️ 等待时长</button>'
+        + '<button class="pill ' + (S.barMode === 'season' ? 'on-ac' : '') + '" style="padding:3px 9px;font-size:11.5px" onclick="S.barMode=\'season\';render()">🗓️ 季节件数</button>'
+        + '</div></div><div class="c-pad">' + barsHtml + '</div></div>';
+
+      // Filter Toolbar
+      const needEtaCnt = basePool.filter(function (o) { return !o.eta || o.isOverdueEta; }).length;
+      const toolbar = '<div class="card" style="padding:10px 14px;display:flex;flex-direction:column;gap:8px">'
+        + '<div class="row-b"><div class="pills">'
+        + '<button class="pill ' + (S.stage === 'all' ? 'on-ac' : '') + '" onclick="S.stage=\'all\';render()">全部未到货 (' + basePool.length + ')</button>'
+        + stageStats.filter(function (st) { return st.id !== 'arrived' || st.count > 0; }).map(function (st) {
+          return '<button class="pill ' + (S.stage === st.id ? 'on-ac' : '') + '" onclick="S.stage=\'' + st.id + '\';render()">' + st.label + ' <span class="pcnt">' + st.count + '</span></button>';
+        }).join('')
+        + '<button class="pill ' + (S.stage === 'need_eta' ? 'on-dg' : '') + '" onclick="S.stage=\'need_eta\';render()">⚠️ 未设ETA/超期 (' + needEtaCnt + ')</button>'
+        + '</div><div class="row-w">'
+        + (owners.length ? ('<select class="ctl" onchange="S.owner=this.value;render()"><option value="all">全部运营</option>' + owners.map(function (ow) { return '<option value="' + esc(ow) + '"' + (S.owner === ow ? ' selected' : '') + '>运营：' + esc(ow) + '</option>'; }).join('') + '</select>') : '')
+        + '<label style="font-size:12px;color:var(--ink2);display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="默认隐藏下单超过 90 天（3个月）的老单"><input type="checkbox" ' + (S.showOver90 ? 'checked' : '') + ' onchange="S.showOver90=this.checked;render()"/>含>3个月老单(' + over90Cnt + ')</label>'
+        + '<label style="font-size:12px;color:var(--ink2);display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="隐藏待到≤10件且已到≥90%的零星尾差单"><input type="checkbox" ' + (S.hideTail ? 'checked' : '') + ' onchange="S.hideTail=this.checked;render()"/>隐藏尾差单(' + tailCnt + ')</label>'
+        + '<select class="ctl" onchange="S.sort=this.value;render()">'
+        + '<option value="date_asc"' + (S.sort === 'date_asc' ? ' selected' : '') + '>📅 下单时间从早到晚 (默认)</option>'
+        + '<option value="date_desc"' + (S.sort === 'date_desc' ? ' selected' : '') + '>🆕 下单时间从晚到早</option>'
+        + '<option value="eta_asc"' + (S.sort === 'eta_asc' ? ' selected' : '') + '>🎯 预计到货最早</option>'
+        + '<option value="wait_desc"' + (S.sort === 'wait_desc' ? ' selected' : '') + '>📦 待到数量最多</option>'
+        + '<option value="num_asc"' + (S.sort === 'num_asc' ? ' selected' : '') + '>🔢 编号从小到大</option>'
+        + '</select>'
+        + '<input data-fk="main_q" class="ctl" style="width:190px" value="' + esc(S.q) + '" oninput="onSearchInp(function(){S.q=event.target.value})" oncompositionend="window._ime=false;S.q=this.value;render()" placeholder="搜下单日/单号/编号/备注..." />'
+        + '<button class="btn btn-sm btn-p" onclick="exportCsv()">⬇ 导出CSV</button>'
+        + '</div></div></div>';
+
+      // Main Table
+      const tbl = '<div class="card" style="overflow:hidden"><div class="c-head"><h2>🚚 已下单未到货明细（共 ' + fil.length + ' 单 · ' + (editable ? '采购编辑模式：修改即自动保存全员可见' : '只读模式：采购登录可编辑') + '）</h2><span class="sub">全程隐藏单价与金额 · 点产品图放大</span></div>'
+        + '<div class="tw" style="max-height:68vh"><table class="ct"><thead><tr>'
+        + '<th>下单时间 / 采购单号</th><th>产品图 / 编号 / SKU / 季节</th><th>采购 / 已到 / 待到</th><th>物流跟进状态</th><th>预计到货时间</th><th>工厂 / 物流备注</th>'
+        + '</tr></thead><tbody>'
+        + (fil.map(function (o) {
+          const waitCls = o.waitDays >= 30 ? 'tag-dg' : o.waitDays >= 15 ? 'tag-wn' : 'tag-n';
+          const pctArr = o.qty > 0 ? Math.min(100, Math.round(o.arrived / o.qty * 100)) : 0;
+          const etaTag = o.eta
+            ? (o.dLeft < 0 ? ('<span class="tag tag-dg">已超期 ' + Math.abs(o.dLeft) + ' 天</span>') : o.dLeft === 0 ? '<span class="tag tag-wn">预计今日到</span>' : ('<span class="tag tag-ac">还有 ' + o.dLeft + ' 天</span>'))
+            : '<span class="sub" style="font-size:11px">未设预计到货</span>';
+          const rowBg = o.stage === 'arrived' ? 'background:#F4FBF7' : o.isOverdueEta ? 'background:#FFF7F6' : '';
+          const thumb = o.picUrl
+            ? '<img src="' + esc(o.picUrl) + '" class="th" style="width:42px;height:42px;cursor:zoom-in" loading="lazy" onclick="openLbUrl(\'' + jsq(o.picUrl) + '\',\'' + jsq(o.code + ' · ' + (o.cnName || o.seasonName)) + '\')" alt=""/>'
+            : '<div class="thp" style="width:42px;height:42px">' + esc(o.shortNum) + '</div>';
+
+          const stageCell = editable
+            ? ('<div class="row-w" style="gap:5px;flex-wrap:nowrap"><select class="ctl" style="padding:4px 7px;font-weight:600" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{stage:this.value})">'
+              + PO_STAGES.map(function (st) { return '<option value="' + st.id + '"' + (o.stage === st.id ? ' selected' : '') + '>' + st.label + '</option>'; }).join('')
+              + '</select>' + (o.stage !== 'arrived' ? ('<button class="btn btn-sm btn-soft" style="padding:3px 7px;font-size:11px" onclick="advanceStage(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',\'' + jsq(o.stage) + '\')">推进 →</button>') : '') + '</div>')
+            : ('<span class="tag ' + o.st.tag + '" style="font-size:12px;padding:4px 9px">' + o.st.label + '</span>');
+
+          const etaCell = editable
+            ? ('<div class="row-w" style="gap:4px;flex-wrap:nowrap"><input type="date" class="ctl tnum" style="padding:3px 6px" value="' + esc(o.eta) + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{eta:this.value})" />'
+              + '<button class="btn btn-sm btn-ghost" style="padding:2px 5px;font-size:11px" onclick="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{eta:\'' + addDaysYMD(7) + '\'})">+7</button>'
+              + '<button class="btn btn-sm btn-ghost" style="padding:2px 5px;font-size:11px" onclick="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{eta:\'' + addDaysYMD(15) + '\'})">+15</button></div><div style="margin-top:4px">' + etaTag + '</div>')
+            : ('<div class="b tnum">' + esc(o.eta || '待排期') + '</div><div style="margin-top:3px">' + etaTag + '</div>');
+
+          const updMeta = o.updatedBy ? ('<div class="sub" style="font-size:10.5px;margin-top:3px">' + esc(o.updatedBy) + ' · ' + fmtShortTime(o.updatedAt) + '</div>') : '';
+          const noteCell = editable
+            ? ('<input class="ctl" style="width:100%;padding:4px 7px" value="' + esc(o.note) + '" placeholder="' + esc(o.remark || '填工厂排期/物流单号...') + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{note:this.value})" />' + updMeta)
+            : ('<div style="font-size:12px;color:var(--ink2);max-width:240px;word-break:break-word">' + esc(o.note || o.remark || '—') + '</div>' + updMeta);
+
+          return '<tr style="' + rowBg + '">'
+            + '<td class="tnum" style="min-width:155px;white-space:nowrap"><div class="row-w" style="gap:6px"><span class="b" style="font-size:13.5px">' + esc(o.orderDate || '-') + '</span><span class="tag ' + waitCls + '" style="padding:0 5px;font-size:10.5px">已等' + o.waitDays + '天</span></div>'
+            + '<div class="sub" style="margin-top:3px;font-family:monospace;font-size:11px">' + esc(o.sn) + ' · ' + esc(o.wh) + (o.buyer ? (' · ' + esc(o.buyer)) : '') + '</div></td>'
+            + '<td style="min-width:245px"><div class="row-w" style="flex-wrap:nowrap;gap:9px">' + thumb
+            + '<div style="min-width:0"><div class="b" style="font-size:12.5px">' + esc(o.code) + ' <span class="sub" style="font-weight:500">' + esc(o.sku) + '</span></div>'
+            + '<div class="sub" style="font-size:11px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(o.cnName || o.seasonName) + '</div>'
+            + '<div class="sub" style="font-size:10.5px">' + esc(o.seasonName) + (o.principal && o.principal !== '未分配' ? (' · 运营 ' + esc(o.principal)) : '') + '</div></div></div></td>'
+            + '<td class="tnum" style="min-width:130px"><div class="row-w" style="gap:6px"><span class="tw b" style="font-size:13.5px">待到 ' + o.wait.toLocaleString('en-US') + '</span>' + (o.isTail ? '<span class="tag tag-n" style="padding:0 4px;font-size:10px">尾差</span>' : '') + '</div>'
+            + '<div class="sub" style="font-size:11px">已到 ' + o.arrived + ' / 采购 ' + o.qty + '</div><div class="pbar" style="margin-top:3px"><div class="pbar-f" style="width:' + pctArr + '%"></div></div></td>'
+            + '<td style="min-width:175px;white-space:nowrap">' + stageCell + '</td>'
+            + '<td style="min-width:205px;white-space:nowrap">' + etaCell + '</td>'
+            + '<td style="min-width:195px">' + noteCell + '</td></tr>';
+        }).join('') || '<tr><td colspan="6" class="empty"><b>当前筛选条件下暂无未到货采购单</b>可尝试取消筛选或勾选「含>3个月老单」</td></tr>')
+        + '</tbody></table></div></div>';
+
+      app.innerHTML = kpiHtml + '<div class="viz-grid">' + donutCard + barCard + '</div>' + toolbar + tbl;
+
+      if (fk) {
+        const nxt = document.querySelector('[data-fk="' + fk + '"]');
+        if (nxt) { nxt.focus(); if (ss !== null && nxt.setSelectionRange) { try { nxt.setSelectionRange(ss, se); } catch (e) {} } }
+      }
+    }
+
+    // ==================== API & ACTIONS ====================
+    async function loadBoard(silent) {
+      if (EMBEDDED_DATA) { BOARD = EMBEDDED_DATA; render(); return; }
+      try {
+        const res = await fetch('/api/board');
+        const json = await res.json();
+        BOARD = json;
+        render();
+      } catch (err) {
+        if (!silent) toast('加载失败：' + err.message);
+      }
+    }
+
+    async function savePo(sn, sku, patch) {
+      // Optimistic local update for snappy UX
+      const target = (BOARD && BOARD.orders || []).find(function (o) { return o.sn === sn && o.sku.toUpperCase() === sku.toUpperCase(); });
+      if (target) {
+        if (patch.stage !== undefined) target.stage = patch.stage;
+        if (patch.eta !== undefined) target.eta = patch.eta;
+        if (patch.note !== undefined) target.note = patch.note;
+        target.updatedBy = (BOARD.session && BOARD.session.name) || '采购员';
+        target.updatedAt = new Date().toISOString();
+      }
+      render();
+      if (EMBEDDED_DATA) {
+        toast('✓ 演示模式已更新 ' + sn + '（部署到内网主机后会自动保存并推送飞书）');
+        return;
+      }
+      try {
+        const res = await fetch('/api/po/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({ sn: sn, sku: sku }, patch)),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) {
+          toast('保存失败：' + (json.error || res.status));
+          loadBoard(true);
+          return;
+        }
+        toast(json.feishuPushed ? ('✓ 已保存并推送飞书群：' + sn) : ('✓ 已保存：' + sn));
+      } catch (err) {
+        toast('网络异常：' + err.message);
+      }
+    }
+
+    function advanceStage(sn, sku, curStage) {
+      const idx = PO_STAGES.findIndex(function (s) { return s.id === curStage; });
+      const nxt = PO_STAGES[Math.min(PO_STAGES.length - 1, Math.max(0, idx) + 1)];
+      if (nxt) savePo(sn, sku, { stage: nxt.id });
+    }
+
+    async function triggerSync() {
+      const btn = document.getElementById('btnSync');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 同步中...'; }
+      try {
+        const res = await fetch('/api/sync', { method: 'POST' });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || ('HTTP ' + res.status));
+        if (json.board) BOARD = json.board;
+        render();
+        toast(json.newlyArrived > 0 ? ('✅ 同步完成，发现 ' + json.newlyArrived + ' 笔新到货已推送飞书') : '✅ 已同步领星最新采购单');
+      } catch (err) {
+        toast('同步失败：' + err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🔄 同步领星'; }
+      }
+    }
+
+    async function testFeishu() {
+      const btn = document.getElementById('btnFs');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 发送中...'; }
+      try {
+        const res = await fetch('/api/feishu/test', { method: 'POST' });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.detail || json.error || '发送失败');
+        toast('✅ 飞书测试卡片已发送到公司群！');
+      } catch (err) {
+        toast('飞书测试失败：' + err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '📨 测试飞书'; }
+      }
+    }
+
+    function openLoginModal(mode) {
+      S.loginMode = mode || 'buyer';
+      document.getElementById('loginPass').value = '';
+      document.getElementById('loginErr').style.display = 'none';
+      document.getElementById('loginModal').classList.add('open');
+      setTimeout(function () { const inp = document.getElementById('loginPass'); if (inp) inp.focus(); }, 50);
+    }
+    function closeLoginModal() { document.getElementById('loginModal').classList.remove('open'); }
+    async function submitLogin() {
+      const pass = (document.getElementById('loginPass').value || '').trim();
+      const errEl = document.getElementById('loginErr');
+      if (!pass) { errEl.textContent = '请输入口令'; errEl.style.display = 'block'; return; }
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: S.loginMode, passcode: pass }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) { errEl.textContent = json.error || '口令错误'; errEl.style.display = 'block'; return; }
+        closeLoginModal();
+        toast('✅ 已进入采购编辑模式：' + json.name);
+        await loadBoard(true);
+      } catch (err) {
+        errEl.textContent = err.message; errEl.style.display = 'block';
+      }
+    }
+    async function submitViewerGate() {
+      const pass = (document.getElementById('gatePass').value || '').trim();
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'viewer', passcode: pass }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) { toast(json.error || '口令不正确'); return; }
+      await loadBoard(true);
+    }
+    async function logoutBuyer() {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      toast('已切换回全员只读模式');
+      await loadBoard(true);
+    }
+
+    async function openLogDrawer() {
+      document.getElementById('logDrawer').classList.add('open');
+      if (!EMBEDDED_DATA) {
+        try {
+          const res = await fetch('/api/logs');
+          const json = await res.json();
+          if (json.ok) LOGS = json;
+        } catch (e) {}
+      }
+      renderLogs();
+    }
+    function closeLogDrawer() { document.getElementById('logDrawer').classList.remove('open'); }
+    function renderLogs() {
+      const body = document.getElementById('logBody');
+      if (!body) return;
+      const tabs = '<div class="pills">'
+        + '<button class="pill ' + (S.logTab === 'audit' ? 'on-ac' : '') + '" onclick="S.logTab=\'audit\';renderLogs()">📝 采购修改记录 (' + (LOGS.auditLog || []).length + ')</button>'
+        + '<button class="pill ' + (S.logTab === 'push' ? 'on-ac' : '') + '" onclick="S.logTab=\'push\';renderLogs()">📨 飞书推送记录 (' + (LOGS.pushHistory || []).length + ')</button>'
+        + '</div>';
+      const list = S.logTab === 'audit'
+        ? ((LOGS.auditLog || []).map(function (it) {
+            return '<div class="card c-pad"><div class="row-b"><span class="b">' + esc(it.actor) + ' · ' + esc(it.sku) + '</span><span class="sub tnum">' + fmtShortTime(it.time) + '</span></div>'
+              + '<div class="sub" style="margin-top:4px;color:var(--ink2)">' + esc(it.sn) + ' ｜ ' + esc(it.changes) + '</div></div>';
+          }).join('') || '<div class="card empty"><b>暂无修改记录</b>采购登录后调整状态或预计到货日会自动留痕</div>')
+        : ((LOGS.pushHistory || []).map(function (it) {
+            return '<div class="card c-pad"><div class="row-b"><span class="b">' + esc(it.title) + '</span><span class="tag ' + (it.ok ? 'tag-ok' : 'tag-dg') + '">' + (it.ok ? '成功' : '失败') + '</span></div>'
+              + '<div class="sub tnum" style="margin-top:4px">' + fmtShortTime(it.time) + ' · ' + esc(it.detail) + '</div></div>';
+          }).join('') || '<div class="card empty"><b>暂无飞书推送记录</b>配置 FEISHU_WEBHOOK_URL 后到货即自动推送</div>');
+      body.innerHTML = tabs + list;
+    }
+
+    function exportCsv() {
+      const rows = window._exportRows || [];
+      function ec(v) { const s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+      const hd = ['下单日期', '已等天数', '采购单号', '编号', 'SKU', '中文品名', '季节', '运营负责人', '仓库', '采购员', '原采购数', '已到货', '待到货', '物流跟进状态', '预计到货日', '距到货天数', '工厂/物流备注', '最近更新人'];
+      const body = rows.map(function (o) {
+        return [o.orderDate, o.waitDays, o.sn, o.code, o.sku, o.cnName, o.seasonName, o.principal, o.wh, o.buyer, o.qty, o.arrived, o.wait, o.st.short, o.eta, o.dLeft == null ? '' : o.dLeft, o.note || o.remark, o.updatedBy];
+      });
+      const csv = '\uFEFF' + [hd.map(ec).join(',')].concat(body.map(function (r) { return r.map(ec).join(','); })).join('\r\n');
+      const b = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const u = URL.createObjectURL(b);
+      const a = document.createElement('a'); a.href = u; a.download = '采购物流跟进-' + todayStr() + '.csv';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(u);
+      toast('已导出无价格物流跟进 CSV（' + rows.length + '单）');
+    }
+
+    document.addEventListener('compositionstart', function () { window._ime = true; });
+    document.addEventListener('compositionend', function () { window._ime = false; });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { closeLoginModal(); closeLogDrawer(); document.getElementById('lb').classList.remove('open'); }
+    });
+
+    loadBoard(false);
+    // Quiet 60s auto-refresh for readonly office viewers
+    setInterval(function () { if (!EMBEDDED_DATA && !canEditNow()) loadBoard(true); }, 60000);
+  </script>
+</body>
+</html>

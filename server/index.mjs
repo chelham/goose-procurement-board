@@ -1,0 +1,240 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ROOT_DIR, getLanAddresses } from './env.mjs';
+import { getSession, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.mjs';
+import { loadDb, updatePoTrack } from './store.mjs';
+import { ProcurementSyncService } from './syncService.mjs';
+import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendTestCard } from './feishu.mjs';
+
+const HOST = process.env.HOST || '0.0.0.0';
+const PORT = Number(process.env.PORT || 3500);
+const SYNC_MINUTES = Math.max(5, Number(process.env.SYNC_INTERVAL_MINUTES || 20));
+const HTML_PATH = path.join(ROOT_DIR, 'public', 'index.html');
+
+const STAGE_LABELS = {
+  ordered: '已下单',
+  scheduling: '排单中',
+  producing: '生产中',
+  packing: '质检/包装',
+  ready_ship: '待发货',
+  shipped_cn: '已发国内仓',
+  arrived: '已到货',
+};
+const MILESTONE_STAGES = new Set(['ready_ship', 'shipped_cn', 'arrived']);
+
+const syncService = new ProcurementSyncService();
+
+function sendJson(res, status, obj, extraHeaders = {}) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 1024 * 1024) {
+        req.destroy();
+        reject(new Error('Body too large'));
+      }
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const pathname = url.pathname;
+  const session = getSession(req);
+
+  try {
+    // 1. Static Frontend HTML
+    if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      const html = fs.readFileSync(HTML_PATH, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(html);
+      return;
+    }
+
+    // 2. Auth: Login (buyer or viewer)
+    if (req.method === 'POST' && pathname === '/api/auth/login') {
+      const body = await readJsonBody(req);
+      const mode = body.type === 'viewer' ? 'viewer' : 'buyer';
+      if (mode === 'viewer') {
+        const ok = loginViewer(body.passcode);
+        if (!ok) return sendJson(res, 401, { ok: false, error: '公司查阅口令不正确' });
+        const headers = ok.cookie ? { 'Set-Cookie': ok.cookie } : {};
+        return sendJson(res, 200, { ok: true, role: 'viewer', name: '公司成员', canEdit: false, canView: true }, headers);
+      }
+      const ok = loginBuyer(body.passcode);
+      if (!ok) return sendJson(res, 401, { ok: false, error: '采购编辑口令不正确' });
+      return sendJson(
+        res,
+        200,
+        { ok: true, role: 'buyer', name: ok.name, canEdit: true, canView: true },
+        { 'Set-Cookie': ok.cookie }
+      );
+    }
+
+    // 3. Auth: Logout buyer -> drop back to readonly viewer
+    if (req.method === 'POST' && pathname === '/api/auth/logout') {
+      return sendJson(res, 200, { ok: true }, { 'Set-Cookie': logoutBuyerCookie() });
+    }
+
+    // 4. Board data (Readonly for everyone; zero prices!)
+    if (req.method === 'GET' && pathname === '/api/board') {
+      if (!session.canView) {
+        return sendJson(res, 200, { locked: true, session });
+      }
+      const db = loadDb();
+      if (!db.cache.orders.length && syncService.client.isConfigured()) {
+        if (syncService.inflight) await syncService.inflight;
+        else await syncService.syncPurchaseOrders({ force: false, triggerPush: false });
+      }
+      return sendJson(res, 200, syncService.getBoardPayload(session));
+    }
+
+    // 5. Buyer-only: Update single PO stage / ETA / note
+    if (req.method === 'POST' && pathname === '/api/po/update') {
+      if (!session.canEdit) {
+        return sendJson(res, 403, { ok: false, error: '当前为只读模式，仅采购登录后可修改' });
+      }
+      const body = await readJsonBody(req);
+      const sn = String(body.sn || '').trim();
+      const sku = String(body.sku || '').trim();
+      if (!sn || !sku) {
+        return sendJson(res, 400, { ok: false, error: '缺少采购单号或 SKU' });
+      }
+      if (body.stage !== undefined && !(body.stage in STAGE_LABELS)) {
+        return sendJson(res, 400, { ok: false, error: '无效的物流状态值' });
+      }
+
+      const resUpd = updatePoTrack({
+        sn,
+        sku,
+        stage: body.stage,
+        eta: body.eta,
+        note: body.note,
+        actor: session.name,
+      });
+
+      let feishuResult = null;
+      if (
+        body.stage &&
+        body.stage !== resUpd.prev.stage &&
+        MILESTONE_STAGES.has(body.stage) &&
+        shouldPushManualStage() &&
+        isFeishuConfigured()
+      ) {
+        const db = loadDb();
+        const order = (db.cache.orders || []).find((o) => o.key === resUpd.key);
+        if (order) {
+          feishuResult = await sendManualMilestoneCard({
+            order,
+            stageLabel: STAGE_LABELS[body.stage],
+            actor: session.name,
+            eta: resUpd.record.eta,
+            note: resUpd.record.note,
+          });
+        }
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        record: resUpd.record,
+        feishuPushed: Boolean(feishuResult?.ok),
+      });
+    }
+
+    // 6. Buyer-only: Trigger manual immediate Lingxing sync
+    if (req.method === 'POST' && pathname === '/api/sync') {
+      if (!session.canEdit) {
+        return sendJson(res, 403, { ok: false, error: '仅采购登录后可手动触发全量同步' });
+      }
+      const r = await syncService.syncPurchaseOrders({ force: true, triggerPush: true });
+      return sendJson(res, r.ok ? 200 : 500, { ...r, board: syncService.getBoardPayload(session) });
+    }
+
+    // 7. Buyer-only: Send Feishu test card
+    if (req.method === 'POST' && pathname === '/api/feishu/test') {
+      if (!session.canEdit) {
+        return sendJson(res, 403, { ok: false, error: '仅采购登录后可测试飞书推送' });
+      }
+      const r = await sendTestCard(session.name);
+      return sendJson(res, r.ok ? 200 : 400, r);
+    }
+
+    // 8. Audit & Feishu Push Logs (Zero prices!)
+    if (req.method === 'GET' && pathname === '/api/logs') {
+      if (!session.canView) {
+        return sendJson(res, 401, { ok: false, error: '需要登录' });
+      }
+      const db = loadDb();
+      return sendJson(res, 200, {
+        ok: true,
+        auditLog: (db.auditLog || []).slice(0, 120),
+        pushHistory: (db.pushHistory || []).slice(0, 80),
+      });
+    }
+
+    // 9. Healthcheck
+    if (req.method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, { ok: true, version: '1.0', feishu: isFeishuConfigured() });
+    }
+
+    sendJson(res, 404, { ok: false, error: 'Not Found' });
+  } catch (err) {
+    console.error('[HTTP Error]', pathname, err.message);
+    sendJson(res, 500, { ok: false, error: err.message || 'Internal Server Error' });
+  }
+});
+
+server.listen(PORT, HOST, async () => {
+  const lans = getLanAddresses();
+  console.log('============================================================');
+  console.log('  Goose Procurement Logistics Board v1.0 (LAN Collaborative)');
+  console.log('============================================================');
+  console.log(`  Local URL : http://localhost:${PORT}`);
+  if (lans.length) {
+    for (const ip of lans) {
+      console.log(`  Office LAN: http://${ip}:${PORT}   <-- 发给公司同事浏览`);
+    }
+  }
+  console.log(`  Feishu Bot: ${isFeishuConfigured() ? 'Configured (auto-push enabled)' : 'Not configured yet (set FEISHU_WEBHOOK_URL in .env)'}`);
+  console.log(`  Auto Sync : Every ${SYNC_MINUTES} minutes (Lingxing Read-Only)`);
+  console.log('  Price Mask: STRICTLY HIDDEN (zero price/cost fields exposed)');
+  console.log('============================================================');
+
+  // Initial background sync on startup
+  if (syncService.client.isConfigured()) {
+    syncService.syncPurchaseOrders({ force: false, triggerPush: true }).then((r) => {
+      console.log('[Startup Sync]', JSON.stringify(r));
+    });
+  }
+
+  // Periodic background sync + Feishu arrival auto-push
+  setInterval(() => {
+    if (syncService.client.isConfigured()) {
+      syncService.syncPurchaseOrders({ force: true, triggerPush: true }).then((r) => {
+        console.log('[Scheduled Sync]', new Date().toLocaleTimeString('zh-CN', { hour12: false }), JSON.stringify(r));
+      });
+    }
+  }, SYNC_MINUTES * 60 * 1000);
+});
