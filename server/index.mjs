@@ -331,6 +331,7 @@ const server = http.createServer(async (req, res) => {
       const todayMs = new Date(today + 'T00:00:00Z').getTime();
 
       const filtered = (payload.orders || []).filter((o) => {
+        if (o.stage !== 'shipped_cn' && o.stage !== 'arrived') return false;
         if (!includeOver90 && o.orderDate) {
           const age = Math.round((todayMs - new Date(o.orderDate + 'T00:00:00Z').getTime()) / 86400000);
           if (age > 90) return false;
@@ -341,7 +342,12 @@ const server = http.createServer(async (req, res) => {
       });
 
       if (!filtered.length) {
-        return sendJson(res, 400, { ok: false, detail: onlyTodayUpdated ? '今天还没有修改过任何订单，请取消勾选「仅推今日更新」或先更新订单' : '当前条件下没有可推送的未到货订单' });
+        return sendJson(res, 400, {
+          ok: false,
+          detail: onlyTodayUpdated
+            ? '今天还没有标记为「已发国内仓」或「已到货」的订单'
+            : '当前没有状态为「已发国内仓」或「已到货」的订单可推送',
+        });
       }
 
       const r = await sendStatusSummaryCard({

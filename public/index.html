@@ -249,7 +249,7 @@
   <div id="pushModal" class="modal-bg" onclick="if(event.target===this) closePushModal()">
     <div class="modal" style="width:min(540px,96vw)">
       <div class="c-head">
-        <h2>📨 按状况汇总 · 一键推送飞书群</h2>
+        <h2>📨 推送「已发国内仓 / 已到货」到飞书群</h2>
         <button class="btn btn-sm btn-ghost" onclick="closePushModal()">✕</button>
       </div>
       <div class="c-pad" id="pushBody" style="display:flex;flex-direction:column;gap:12px"></div>
@@ -509,18 +509,25 @@
         : '<span class="tag tag-n">📨 飞书未配置</span>';
       topSub.textContent = syncTxt + ' · 默认按「下单时间从早到晚」排序 · 默认隐藏 >90 天老单与尾差单';
 
-      const todayEditsCnt = (BOARD.orders || []).filter(function (o) { return o.updatedAt && o.updatedAt.slice(0, 10) === todayStr(); }).length;
+      const readyPushCnt = (BOARD.orders || []).filter(function (o) {
+        if (o.stage !== 'shipped_cn' && o.stage !== 'arrived') return false;
+        const ageRaw = diffDaysYMD(o.orderDate);
+        const wd = ageRaw == null ? 0 : Math.max(0, -ageRaw);
+        if (!S.showOver90 && wd > 90) return false;
+        if (S.hideTail && o.qty > 0 && o.wait <= 10 && (o.arrived / o.qty) >= 0.9) return false;
+        return true;
+      }).length;
       if (EMBEDDED_DATA) {
         topAct.innerHTML = feishuTag
           + '<span class="tag ' + (editable ? 'tag-ac' : 'tag-n') + '">' + (editable ? '✏️ 演示：采购编辑视角' : '👀 演示：全员只读视角') + '</span>'
           + (editable ? '<button class="btn btn-sm btn-soft" onclick="openImportModal()">📥 Excel 模板/导入</button>' : '')
-          + (editable ? ('<button class="btn btn-sm btn-p" onclick="openPushModal()">📨 一键汇总推飞书' + (todayEditsCnt ? (' (今日改' + todayEditsCnt + '单)') : '') + '</button>') : '')
-          + '<button class="btn btn-sm ' + (editable ? '' : 'btn-p') + '" onclick="S.demoEdit=!S.demoEdit;render();toast(S.demoEdit?\'已切换为【采购编辑视角】改完可点一键汇总推飞书\':\'已切换回【全员只读视角】\')">' + (editable ? '切回只读视角' : '🔑 体验采购编辑视角') + '</button>';
+          + (editable ? ('<button class="btn btn-sm btn-p" onclick="openPushModal()">📨 推已发/已到飞书' + (readyPushCnt ? (' (' + readyPushCnt + '单)') : '') + '</button>') : '')
+          + '<button class="btn btn-sm ' + (editable ? '' : 'btn-p') + '" onclick="S.demoEdit=!S.demoEdit;render();toast(S.demoEdit?\'已切换为【采购编辑视角】改完可推送已发国内仓/已到货到飞书\':\'已切换回【全员只读视角】\')">' + (editable ? '切回只读视角' : '🔑 体验采购编辑视角') + '</button>';
       } else if (editable) {
         topAct.innerHTML = feishuTag
           + '<span class="tag tag-ac">✏️ 采购编辑：' + esc(BOARD.session.name) + '</span>'
           + '<button class="btn btn-sm btn-soft" onclick="openImportModal()">📥 Excel 模板/导入</button>'
-          + '<button class="btn btn-sm btn-p" onclick="openPushModal()" id="btnPushSum">📨 一键汇总推飞书' + (todayEditsCnt ? (' (今日改' + todayEditsCnt + '单)') : '') + '</button>'
+          + '<button class="btn btn-sm btn-p" onclick="openPushModal()" id="btnPushSum">📨 推已发/已到飞书' + (readyPushCnt ? (' (' + readyPushCnt + '单)') : '') + '</button>'
           + '<button class="btn btn-sm" onclick="triggerSync()" id="btnSync">🔄 同步领星</button>'
           + '<button class="btn btn-sm" onclick="openLogDrawer()">📜 日志</button>'
           + '<button class="btn btn-sm btn-ghost" onclick="logoutBuyer()">退出编辑</button>';
@@ -804,6 +811,7 @@
     function getPushCandidateOrders() {
       const today = todayStr();
       return (BOARD && BOARD.orders || []).filter(function (o) {
+        if (o.stage !== 'shipped_cn' && o.stage !== 'arrived') return false;
         const ageRaw = diffDaysYMD(o.orderDate);
         const waitDays = ageRaw == null ? 0 : Math.max(0, -ageRaw);
         if (!S.pushOver90 && waitDays > 90) return false;
@@ -817,35 +825,43 @@
       if (!body || !BOARD) return;
       const list = getPushCandidateOrders();
       const today = todayStr();
-      const todayAllCnt = (BOARD.orders || []).filter(function (o) { return o.updatedAt && o.updatedAt.slice(0, 10) === today; }).length;
+      const todayReadyCnt = (BOARD.orders || []).filter(function (o) {
+        return (o.stage === 'shipped_cn' || o.stage === 'arrived') && o.updatedAt && o.updatedAt.slice(0, 10) === today;
+      }).length;
       const totalWait = list.reduce(function (s, o) { return s + Number(o.wait || 0); }, 0);
       const overdueCnt = list.filter(function (o) { return o.eta && o.eta < today && o.stage !== 'arrived'; }).length;
 
-      const stageOrder = ['arrived', 'shipped_cn', 'ready_ship', 'packing', 'producing', 'scheduling', 'ordered'];
+      const stageOrder = ['arrived', 'shipped_cn'];
       const breakdown = stageOrder.map(function (id) {
         const st = stageMeta(id);
         const hit = list.filter(function (o) { return o.stage === id; });
         if (!hit.length) return '';
         const qty = hit.reduce(function (s, o) { return s + Number(o.wait || 0); }, 0);
-        return '<div class="row-b" style="padding:5px 9px;border-radius:7px;background:var(--subtle)">'
+        const rowsHtml = hit.slice(0, 15).map(function (o) {
+          return '<div class="row-b" style="padding:4px 8px;border-top:1px solid var(--line);font-size:11.5px">'
+            + '<div><span class="b">' + esc(o.code) + '</span> <span class="sub">' + esc(o.sn) + '</span></div>'
+            + '<div class="tnum"><b>' + o.wait + '件</b>' + (o.eta ? (' · 预计 ' + esc(o.eta.slice(5))) : '') + (o.note ? (' · ' + esc(o.note.slice(0, 14))) : '') + '</div></div>';
+        }).join('') + (hit.length > 15 ? ('<div class="sub" style="padding:4px 8px;border-top:1px solid var(--line)">… 另有 ' + (hit.length - 15) + ' 单</div>') : '');
+        return '<div class="card" style="overflow:hidden"><div class="row-b" style="padding:6px 10px;background:var(--subtle)">'
           + '<span class="tag ' + st.tag + '">' + st.label + '</span>'
-          + '<span class="tnum"><b>' + hit.length + ' 单</b> <span class="sub">· 待到 ' + qty.toLocaleString('en-US') + ' 件</span></span></div>';
-      }).filter(Boolean).join('') || '<div class="empty" style="padding:18px">当前筛选条件下暂无订单</div>';
+          + '<span class="tnum"><b>' + hit.length + ' 单</b> <span class="sub">· ' + qty.toLocaleString('en-US') + ' 件</span></span></div>'
+          + rowsHtml + '</div>';
+      }).filter(Boolean).join('') || '<div class="empty" style="padding:20px"><b>当前没有「已发国内仓」或「已到货」的订单</b>请先把对应采购单状态改为「🛣️ 已发国内仓」或「✅ 已到货」后再推送</div>';
 
-      body.innerHTML = '<div class="sub">将把以下订单按「已到货 → 已发国内仓 → 待发货 → 质检/包装 → 生产中 → 排单中 → 已下单」分组，<b>合并成 1 张飞书卡片</b>发到公司群（不刷屏，零价格）：</div>'
+      body.innerHTML = '<div class="sub">仅汇总推送状态为 <b>「🛣️ 已发国内仓」</b> 与 <b>「✅ 已到货」</b> 的订单，合并成 <b>1 张飞书卡片</b>发出（排单/生产中等前期状态不打扰群成员，全程零价格）：</div>'
         + '<div class="row-w" style="gap:14px;padding:8px 10px;border-radius:8px;background:var(--subtle);font-size:12px">'
-        + '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ' + (S.pushOnlyToday ? 'checked' : '') + ' onchange="S.pushOnlyToday=this.checked;renderPushModal()"/>仅推今日改过的单 (' + todayAllCnt + ')</label>'
+        + '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ' + (S.pushOnlyToday ? 'checked' : '') + ' onchange="S.pushOnlyToday=this.checked;renderPushModal()"/>仅推今日改过的单 (' + todayReadyCnt + ')</label>'
         + '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ' + (S.pushOver90 ? 'checked' : '') + ' onchange="S.pushOver90=this.checked;renderPushModal()"/>含>3个月老单</label>'
         + '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ' + (S.pushHideTail ? 'checked' : '') + ' onchange="S.pushHideTail=this.checked;renderPushModal()"/>隐藏尾差单</label>'
         + '</div>'
-        + '<div class="row-b" style="font-size:13px"><span class="b">本次汇总：<span class="tt">' + list.length + ' 单</span> · 待到 <span class="tw">' + totalWait.toLocaleString('en-US') + ' 件</span></span>'
-        + (overdueCnt > 0 ? ('<span class="tag tag-dg">⚠️ 含 ' + overdueCnt + ' 单超期预警</span>') : '<span class="sub">无超期单</span>') + '</div>'
-        + '<div style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto">' + breakdown + '</div>'
+        + '<div class="row-b" style="font-size:13px"><span class="b">本次推送：<span class="tt">' + list.length + ' 单</span> · 共 <span class="tw">' + totalWait.toLocaleString('en-US') + ' 件</span></span>'
+        + (overdueCnt > 0 ? ('<span class="tag tag-dg">⚠️ 含 ' + overdueCnt + ' 单在途超期</span>') : '<span class="sub">仅含已发国内仓/已到货</span>') + '</div>'
+        + '<div style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto">' + breakdown + '</div>'
         + '<div class="row-b" style="padding-top:6px;border-top:1px solid var(--line)">'
         + '<button class="btn btn-sm btn-ghost" onclick="testFeishu()" id="btnFs">🔔 测试机器人连通</button>'
         + '<div class="row-w">'
         + '<button class="btn btn-sm" onclick="closePushModal()">取消</button>'
-        + '<button class="btn btn-sm btn-p" id="btnConfirmPush" ' + (list.length === 0 ? 'disabled' : '') + ' onclick="submitSummaryPush()">📨 确认一键推送 (' + list.length + '单)</button>'
+        + '<button class="btn btn-sm btn-p" id="btnConfirmPush" ' + (list.length === 0 ? 'disabled' : '') + ' onclick="submitSummaryPush()">📨 确认推送飞书 (' + list.length + '单)</button>'
         + '</div></div>';
     }
 
@@ -853,11 +869,11 @@
       if (EMBEDDED_DATA) {
         const cnt = getPushCandidateOrders().length;
         closePushModal();
-        toast('✅ 演示模式：部署内网配好飞书机器人后，将按状况合并发送 1 张卡片（共 ' + cnt + ' 单）');
+        toast('✅ 演示模式：将仅推送 ' + cnt + ' 单「已发国内仓/已到货」到飞书群（1张卡片）');
         return;
       }
       const btn = document.getElementById('btnConfirmPush');
-      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在汇总推送...'; }
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在推送...'; }
       try {
         const res = await fetch('/api/feishu/summary', {
           method: 'POST',
@@ -871,11 +887,11 @@
         const json = await res.json();
         if (!res.ok || !json.ok) throw new Error(json.detail || json.error || '推送失败');
         closePushModal();
-        toast('✅ 已按状况汇总推送 ' + (json.pushedCount || '') + ' 单到飞书群（1条卡片）！');
+        toast('✅ 已推送 ' + (json.pushedCount || '') + ' 单「已发国内仓/已到货」到飞书群！');
       } catch (err) {
-        toast('飞书汇总推送失败：' + err.message);
+        toast('飞书推送失败：' + err.message);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '📨 确认一键推送'; }
+        if (btn) { btn.disabled = false; btn.textContent = '📨 确认推送飞书'; }
       }
     }
 
