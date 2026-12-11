@@ -256,6 +256,17 @@
     </div>
   </div>
 
+  <!-- Excel Batch Import & Template Download Modal -->
+  <div id="importModal" class="modal-bg" onclick="if(event.target===this) closeImportModal()">
+    <div class="modal" style="width:min(620px,96vw)">
+      <div class="c-head">
+        <h2>📥 Excel 模板下载 &amp; 按采购单号批量导入</h2>
+        <button class="btn btn-sm btn-ghost" onclick="closeImportModal()">✕</button>
+      </div>
+      <div class="c-pad" id="importBody" style="display:flex;flex-direction:column;gap:12px"></div>
+    </div>
+  </div>
+
   <!-- Audit & Feishu Push Logs Drawer -->
   <div id="logDrawer" class="db" onclick="if(event.target===this) closeLogDrawer()">
     <div class="dp">
@@ -502,13 +513,15 @@
       if (EMBEDDED_DATA) {
         topAct.innerHTML = feishuTag
           + '<span class="tag ' + (editable ? 'tag-ac' : 'tag-n') + '">' + (editable ? '✏️ 演示：采购编辑视角' : '👀 演示：全员只读视角') + '</span>'
+          + (editable ? '<button class="btn btn-sm btn-soft" onclick="openImportModal()">📥 Excel 模板/导入</button>' : '')
           + (editable ? ('<button class="btn btn-sm btn-p" onclick="openPushModal()">📨 一键汇总推飞书' + (todayEditsCnt ? (' (今日改' + todayEditsCnt + '单)') : '') + '</button>') : '')
           + '<button class="btn btn-sm ' + (editable ? '' : 'btn-p') + '" onclick="S.demoEdit=!S.demoEdit;render();toast(S.demoEdit?\'已切换为【采购编辑视角】改完可点一键汇总推飞书\':\'已切换回【全员只读视角】\')">' + (editable ? '切回只读视角' : '🔑 体验采购编辑视角') + '</button>';
       } else if (editable) {
         topAct.innerHTML = feishuTag
           + '<span class="tag tag-ac">✏️ 采购编辑：' + esc(BOARD.session.name) + '</span>'
+          + '<button class="btn btn-sm btn-soft" onclick="openImportModal()">📥 Excel 模板/导入</button>'
           + '<button class="btn btn-sm btn-p" onclick="openPushModal()" id="btnPushSum">📨 一键汇总推飞书' + (todayEditsCnt ? (' (今日改' + todayEditsCnt + '单)') : '') + '</button>'
-          + '<button class="btn btn-sm btn-soft" onclick="triggerSync()" id="btnSync">🔄 同步领星</button>'
+          + '<button class="btn btn-sm" onclick="triggerSync()" id="btnSync">🔄 同步领星</button>'
           + '<button class="btn btn-sm" onclick="openLogDrawer()">📜 日志</button>'
           + '<button class="btn btn-sm btn-ghost" onclick="logoutBuyer()">退出编辑</button>';
       } else {
@@ -972,10 +985,160 @@
       toast('已导出无价格物流跟进 CSV（' + rows.length + '单）');
     }
 
+    let IMP = { fileName: '', contentBase64: '', preview: null, loading: false, error: '' };
+    function openImportModal() {
+      IMP = { fileName: '', contentBase64: '', preview: null, loading: false, error: '' };
+      renderImportModal();
+      document.getElementById('importModal').classList.add('open');
+    }
+    function closeImportModal() {
+      document.getElementById('importModal').classList.remove('open');
+    }
+    function downloadTemplate() {
+      if (EMBEDDED_DATA) {
+        // Offline preview fallback: export pre-filled UTF-8 BOM CSV template
+        const rows = window._exportRows || [];
+        function ec(v) { const s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+        const hd = ['采购单号', 'SKU', '编号', '下单日期', '中文品名', '季节', '待到货', '物流跟进状态(可改)', '预计到货日(可改)', '工厂/物流备注(可改)'];
+        const body = rows.map(function (o) { return [o.sn, o.sku, o.code, o.orderDate, o.cnName, o.seasonName, o.wait, o.st.short, o.eta, o.note]; });
+        const csv = '\uFEFF' + [hd.map(ec).join(',')].concat(body.map(function (r) { return r.map(ec).join(','); })).join('\r\n');
+        const b = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const u = URL.createObjectURL(b);
+        const a = document.createElement('a'); a.href = u; a.download = '采购物流导入模板-' + todayStr() + '.csv';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(u);
+        toast('已下载导入模板（部署内网主机后直接下载带样式 .xlsx 真Excel模板）');
+        return;
+      }
+      const q = '?includeOver90=' + (S.showOver90 ? '1' : '0') + '&includeTail=' + (S.hideTail ? '0' : '1');
+      window.location.href = '/api/po/template.xlsx' + q;
+      toast('正在下载 Excel 导入模板 (.xlsx)...');
+    }
+    function handleImportFile(input) {
+      const file = input && input.files && input.files[0];
+      if (!file) return;
+      if (file.size > 4 * 1024 * 1024) {
+        IMP.error = '文件不能超过 4MB';
+        renderImportModal();
+        return;
+      }
+      if (EMBEDDED_DATA) {
+        IMP.error = '演示模式暂不支持上传解析，部署到内网主机后可直接上传 .xlsx 或 .csv 批量导入';
+        renderImportModal();
+        return;
+      }
+      IMP.fileName = file.name;
+      IMP.loading = true;
+      IMP.error = '';
+      IMP.preview = null;
+      renderImportModal();
+
+      const reader = new FileReader();
+      reader.onload = async function () {
+        try {
+          const bytes = new Uint8Array(reader.result);
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          }
+          IMP.contentBase64 = btoa(bin);
+          const res = await fetch('/api/po/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: file.name, contentBase64: IMP.contentBase64, dryRun: true }),
+          });
+          const json = await res.json();
+          if (!res.ok || !json.ok) throw new Error(json.error || ('HTTP ' + res.status));
+          IMP.preview = json;
+        } catch (err) {
+          IMP.error = err.message || String(err);
+        } finally {
+          IMP.loading = false;
+          renderImportModal();
+        }
+      };
+      reader.onerror = function () {
+        IMP.loading = false;
+        IMP.error = '读取文件失败';
+        renderImportModal();
+      };
+      reader.readAsArrayBuffer(file);
+    }
+    async function confirmExcelImport() {
+      if (!IMP.contentBase64) return;
+      const btn = document.getElementById('btnDoImport');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在批量写入...'; }
+      try {
+        const res = await fetch('/api/po/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: IMP.fileName, contentBase64: IMP.contentBase64, dryRun: false }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || ('HTTP ' + res.status));
+        if (json.board) BOARD = json.board;
+        closeImportModal();
+        render();
+        toast('✅ 已批量更新 ' + json.willUpdateCount + ' 笔采购单！可点右上角「一键汇总推飞书」');
+      } catch (err) {
+        IMP.error = err.message || String(err);
+        renderImportModal();
+      }
+    }
+    function renderImportModal() {
+      const body = document.getElementById('importBody');
+      if (!body) return;
+      const pv = IMP.preview;
+      let previewHtml = '';
+      if (IMP.loading) {
+        previewHtml = '<div class="card c-pad sub" style="text-align:center">⏳ 正在解析 <b>' + esc(IMP.fileName) + '</b> 并核对采购单号...</div>';
+      } else if (IMP.error) {
+        previewHtml = '<div class="card c-pad" style="background:var(--dg-bg);border-color:#FDA29B;color:var(--dg)">⚠️ ' + esc(IMP.error) + '</div>';
+      } else if (pv) {
+        const itemsHtml = (pv.previewItems || []).map(function (it) {
+          return '<div class="row-b" style="padding:5px 8px;border-bottom:1px solid var(--line);font-size:12px">'
+            + '<div><span class="b tnum">' + esc(it.sn) + '</span> <span class="sub">' + esc(it.sku) + '</span></div>'
+            + '<div style="color:var(--ink2)">' + esc(it.diffText) + '</div></div>';
+        }).join('') || '<div class="sub" style="padding:10px;text-align:center">没有检测到与当前看板不同的修改项</div>';
+
+        const errsHtml = (pv.errors && pv.errors.length)
+          ? ('<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--dg-bg);border:1px solid #FDA29B;font-size:11.5px;color:var(--dg);max-height:110px;overflow-y:auto">'
+            + '<div class="b" style="margin-bottom:4px">⚠️ 以下 ' + pv.errorCount + ' 行未匹配或格式有误（导入时将跳过）：</div>'
+            + pv.errors.map(function (e) { return '<div>第 ' + e.rowNo + ' 行 [' + esc(e.sn) + (e.sku ? (' / ' + esc(e.sku)) : '') + ']：' + esc(e.reason) + '</div>'; }).join('')
+            + '</div>')
+          : '';
+
+        previewHtml = '<div class="card c-pad" style="background:var(--subtle)">'
+          + '<div class="row-w" style="gap:8px;margin-bottom:8px">'
+          + '<span class="tag tag-ok">✅ 将更新 ' + pv.willUpdateCount + ' 笔</span>'
+          + '<span class="tag tag-n">⏭️ 无变化 ' + pv.unchangedCount + ' 笔</span>'
+          + (pv.errorCount > 0 ? ('<span class="tag tag-dg">⚠️ 异常 ' + pv.errorCount + ' 行</span>') : '')
+          + '<span class="sub">文件：' + esc(IMP.fileName) + '</span>'
+          + '</div>'
+          + '<div style="background:var(--surface);border:1px solid var(--line);border-radius:8px;max-height:200px;overflow-y:auto">' + itemsHtml + '</div>'
+          + errsHtml + '</div>';
+      }
+
+      body.innerHTML = '<div class="card c-pad" style="background:var(--subtle)">'
+        + '<div class="row-b"><div class="b">第 1 步：下载已预填当前未到货采购单的 Excel 模板</div>'
+        + '<button class="btn btn-sm btn-p" onclick="downloadTemplate()">⬇ 下载 Excel 模板 (.xlsx)</button></div>'
+        + '<div class="sub" style="margin-top:6px;line-height:1.6">• 模板已按当前看板预填全部未到货单号与 SKU（已隐藏价格），标黄 3 列可直接修改：<b>物流跟进状态</b>、<b>预计到货日</b>、<b>工厂/物流备注</b>。<br>• 也支持自己建极简 3 列（<code>采购单号</code> + <code>物流跟进状态</code> + <code>预计到货日</code>）：只填采购单号不填 SKU 时，自动更新该单号下全部未到货商品。</div></div>'
+        + '<div class="card c-pad">'
+        + '<div class="b" style="margin-bottom:6px">第 2 步：上传修改后的 Excel (.xlsx) 或 CSV 文件（先预览再确认）</div>'
+        + '<input type="file" accept=".xlsx,.csv" class="ctl" style="width:100%;padding:8px" onchange="handleImportFile(this)" />'
+        + '</div>'
+        + previewHtml
+        + '<div class="row-b" style="padding-top:6px;border-top:1px solid var(--line)">'
+        + '<span class="sub">导入不会触发刷屏推送，导完点「一键汇总推飞书」即可</span>'
+        + '<div class="row-w">'
+        + '<button class="btn btn-sm" onclick="closeImportModal()">取消</button>'
+        + '<button class="btn btn-sm btn-p" id="btnDoImport" ' + ((!pv || !pv.willUpdateCount) ? 'disabled' : '') + ' onclick="confirmExcelImport()">✅ 确认批量导入 (' + (pv ? pv.willUpdateCount : 0) + '笔)</button>'
+        + '</div></div>';
+    }
+
     document.addEventListener('compositionstart', function () { window._ime = true; });
     document.addEventListener('compositionend', function () { window._ime = false; });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { closeLoginModal(); closePushModal(); closeLogDrawer(); document.getElementById('lb').classList.remove('open'); }
+      if (e.key === 'Escape') { closeLoginModal(); closePushModal(); closeImportModal(); closeLogDrawer(); document.getElementById('lb').classList.remove('open'); }
     });
 
     loadBoard(false);

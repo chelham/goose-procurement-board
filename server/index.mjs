@@ -6,6 +6,7 @@ import { getSession, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.m
 import { loadDb, updatePoTrack } from './store.mjs';
 import { ProcurementSyncService } from './syncService.mjs';
 import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
+import { buildTemplateXlsx, parseSpreadsheetBuffer, normalizeStageInput, normalizeDateInput } from './excel.mjs';
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3500);
@@ -40,9 +41,9 @@ function readJsonBody(req) {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 1024 * 1024) {
+      if (raw.length > 6 * 1024 * 1024) {
         req.destroy();
-        reject(new Error('Body too large'));
+        reject(new Error('上传文件过大（上限 4MB）'));
       }
     });
     req.on('end', () => {
@@ -141,6 +142,169 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         record: resUpd.record,
         feishuPushed: false,
+      });
+    }
+
+    // 5B. Download pre-filled Excel (.xlsx) import template (ZERO prices!)
+    if (req.method === 'GET' && pathname === '/api/po/template.xlsx') {
+      if (!session.canView) {
+        return sendJson(res, 401, { ok: false, error: '需要登录' });
+      }
+      const includeOver90 = url.searchParams.get('includeOver90') === '1';
+      const includeTail = url.searchParams.get('includeTail') === '1';
+      const payload = syncService.getBoardPayload(session);
+      const today = payload.baseDate;
+      const todayMs = new Date(today + 'T00:00:00Z').getTime();
+
+      const orders = (payload.orders || []).filter((o) => {
+        if (!includeOver90 && o.orderDate) {
+          const age = Math.round((todayMs - new Date(o.orderDate + 'T00:00:00Z').getTime()) / 86400000);
+          if (age > 90) return false;
+        }
+        if (!includeTail && o.qty > 0 && o.wait <= 10 && (o.arrived / o.qty) >= 0.9) return false;
+        return true;
+      });
+
+      const xlsxBuf = buildTemplateXlsx({ orders, stageLabelMap: STAGE_LABELS });
+      const fileName = `采购物流导入模板-${today}.xlsx`;
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="procurement-template-${today}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(xlsxBuf);
+      return;
+    }
+
+    // 5C. Buyer-only: Import edited Excel (.xlsx / .csv) matched by PO number (+ optional SKU)
+    if (req.method === 'POST' && pathname === '/api/po/import') {
+      if (!session.canEdit) {
+        return sendJson(res, 403, { ok: false, error: '当前为只读模式，仅采购登录后可批量导入' });
+      }
+      const body = await readJsonBody(req);
+      const dryRun = Boolean(body.dryRun);
+      const rawB64 = String(body.contentBase64 || '');
+      if (!rawB64) {
+        return sendJson(res, 400, { ok: false, error: '未收到上传的文件内容' });
+      }
+      const buf = Buffer.from(rawB64, 'base64');
+      const { headers, rows } = parseSpreadsheetBuffer(buf);
+
+      // Smart column detection by header name
+      const findCol = (re) => headers.findIndex((h) => re.test(String(h || '').trim()));
+      const snCol = findCol(/采购单号|单号|order_sn|^po$/i);
+      const skuCol = findCol(/^sku$|商品sku|货号/i);
+      const stageCol = findCol(/物流.*状态|跟进状态|状况|状态|stage/i);
+      const etaCol = findCol(/预计到货|到货时间|到货日|交期|eta/i);
+      const noteCol = findCol(/备注|说明|物流单号|note|remark/i);
+
+      if (snCol < 0) {
+        return sendJson(res, 400, { ok: false, error: '表格缺少「采购单号」列，请先下载导入模板或保留表头「采购单号」' });
+      }
+      if (stageCol < 0 && etaCol < 0 && noteCol < 0) {
+        return sendJson(res, 400, { ok: false, error: '未识别到「物流跟进状态」「预计到货日」或「备注」列' });
+      }
+
+      const payload = syncService.getBoardPayload(session);
+      const today = payload.baseDate;
+      const byExact = new Map();
+      const bySn = new Map();
+      for (const o of payload.orders || []) {
+        const snUp = o.sn.toUpperCase();
+        const skuUp = o.sku.toUpperCase();
+        byExact.set(`${snUp}_${skuUp}`, o);
+        if (!bySn.has(snUp)) bySn.set(snUp, []);
+        bySn.get(snUp).push(o);
+      }
+
+      const planned = [];
+      const errors = [];
+      let unchangedCount = 0;
+
+      rows.forEach((row, idx) => {
+        const rowNo = idx + 2;
+        const sn = String(row[snCol] || '').trim();
+        const sku = skuCol >= 0 ? String(row[skuCol] || '').trim() : '';
+        if (!sn) return;
+
+        const snUp = sn.toUpperCase();
+        const targets = sku
+          ? (byExact.has(`${snUp}_${sku.toUpperCase()}`) ? [byExact.get(`${snUp}_${sku.toUpperCase()}`)] : [])
+          : (bySn.get(snUp) || []);
+
+        if (!targets.length) {
+          errors.push({ rowNo, sn, sku, reason: sku ? '未找到该采购单号+SKU（可能已全部到货或单号有误）' : '未找到该未到货采购单号' });
+          return;
+        }
+
+        const stParsed = stageCol >= 0 ? normalizeStageInput(row[stageCol]) : { empty: true };
+        if (stParsed.invalid) {
+          errors.push({ rowNo, sn, sku, reason: `无法识别状态「${stParsed.raw}」（可选：已下单/排单中/生产中/质检/包装/待发货/已发国内仓/已到货）` });
+          return;
+        }
+
+        const etaParsed = etaCol >= 0 ? normalizeDateInput(row[etaCol], today) : { empty: true };
+        if (etaParsed.invalid) {
+          errors.push({ rowNo, sn, sku, reason: `无法识别预计到货日「${etaParsed.raw}」（请用 2026-12-25 格式）` });
+          return;
+        }
+
+        const rawNote = noteCol >= 0 ? String(row[noteCol] == null ? '' : row[noteCol]).trim() : '';
+        const hasNoteCol = noteCol >= 0 && rawNote !== '';
+
+        for (const t of targets) {
+          const patch = {};
+          const diffs = [];
+          if (!stParsed.empty && stParsed.value !== t.stage) {
+            patch.stage = stParsed.value;
+            diffs.push(`状态：${STAGE_LABELS[t.stage] || t.stage} → ${STAGE_LABELS[stParsed.value] || stParsed.value}`);
+          }
+          if (!etaParsed.empty && etaParsed.value !== (t.eta || '')) {
+            patch.eta = etaParsed.value;
+            diffs.push(`预计到货：${t.eta || '未设'} → ${etaParsed.value || '清空'}`);
+          }
+          if (hasNoteCol && rawNote !== (t.note || '')) {
+            patch.note = rawNote;
+            diffs.push(`备注更新`);
+          }
+          if (!diffs.length) {
+            unchangedCount++;
+            continue;
+          }
+          planned.push({
+            rowNo,
+            sn: t.sn,
+            sku: t.sku,
+            code: t.code,
+            patch,
+            diffText: diffs.join(' ｜ '),
+          });
+        }
+      });
+
+      if (!dryRun) {
+        for (const item of planned) {
+          updatePoTrack({
+            sn: item.sn,
+            sku: item.sku,
+            stage: item.patch.stage,
+            eta: item.patch.eta,
+            note: item.patch.note,
+            actor: `${session.name}(Excel导入)`,
+          });
+        }
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        dryRun,
+        totalRows: rows.length,
+        willUpdateCount: planned.length,
+        unchangedCount,
+        errorCount: errors.length,
+        previewItems: planned.slice(0, 60).map(({ patch: _p, ...rest }) => rest),
+        errors: errors.slice(0, 40),
+        board: dryRun ? undefined : syncService.getBoardPayload(session),
       });
     }
 
