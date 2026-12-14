@@ -5,10 +5,10 @@ import { sendArrivalCard, isFeishuConfigured } from './feishu.mjs';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const SEASON_META = [
-  { id: 'spring', name: '春季' },
   { id: 'valentine', name: '情人节' },
   { id: 'st_patrick', name: '圣帕特里克节' },
   { id: 'easter', name: '复活节' },
+  { id: 'spring', name: '春季' },
   { id: 'patriotic', name: '独立日/爱国' },
   { id: 'summer', name: '夏季' },
   { id: 'school', name: '开学季' },
@@ -23,18 +23,21 @@ export const SEASON_META = [
 
 function detectSeason(text = '') {
   const s = String(text || '').toLowerCase();
+  if (/组合装|8件套|四季鹅服/.test(s) && !/情人|爱心|桃心|复活|兔子|圣帕|三叶草|春季|雨季|青蛙|草莓|夏季|沙滩|秋季|枫叶|冬季|雪人|圣诞|万圣|南瓜|感恩|火鸡/.test(s)) {
+    return { id: 'evergreen', name: '四季/常规' };
+  }
   if (/圣诞|christmas|xmas|santa|grinch|reindeer/.test(s)) return { id: 'christmas', name: '圣诞节' };
-  if (/情人|爱心|玫瑰|valentine|heart/.test(s)) return { id: 'valentine', name: '情人节' };
+  if (/情人|爱心|桃心|玫瑰|valentine|heart/.test(s)) return { id: 'valentine', name: '情人节' };
   if (/圣帕|三叶草|爱尔兰|绿帽|patrick|shamrock|irish/.test(s)) return { id: 'st_patrick', name: '圣帕特里克节' };
   if (/复活|兔子|彩蛋|easter|bunny/.test(s)) return { id: 'easter', name: '复活节' };
   if (/独立日|美国|国庆|爱国|patriotic|4th of july|july 4|usa/.test(s)) return { id: 'patriotic', name: '独立日/爱国' };
   if (/开学|school|graduation|老师|书包/.test(s)) return { id: 'school', name: '开学季' };
   if (/万圣|女巫|南瓜|幽灵|木乃伊|海盗|蜘蛛|血衣|halloween|witch|pumpkin|ghost/.test(s)) return { id: 'halloween', name: '万圣节' };
   if (/感恩|火鸡|thanksgiving|turkey/.test(s)) return { id: 'thanksgiving', name: '感恩节' };
-  if (/春季|春天|雨季|雨衣|青蛙|田园|瓢虫|碎花|蜜蜂|spring|frog|rain|garden|daisy|bee/.test(s)) return { id: 'spring', name: '春季' };
-  if (/夏季|夏天|沙滩|泳衣|海滩|夏威夷|柠檬|冰淇淋|海军|钓鱼|西瓜|summer|beach|hawaii|lemon|sailor|fishing/.test(s)) return { id: 'summer', name: '夏季' };
+  if (/春季|春天|雨季|雨衣|青蛙|田园|瓢虫|碎花|蜜蜂|狂欢节|草莓|向日葵|太阳花|波点|黄色格子|蕾丝礼服|公主裙|spring|frog|rain|daisy|bee|mardi gras/.test(s)) return { id: 'spring', name: '春季' };
+  if (/夏季|夏天|夏日|沙滩|泳衣|海滩|夏威夷|柠檬|冰淇淋|海军|钓鱼|西瓜|summer|beach|hawaii|lemon|sailor|fishing/.test(s)) return { id: 'summer', name: '夏季' };
   if (/秋季|秋天|枫叶|fall|autumn|maple/.test(s)) return { id: 'fall', name: '秋季' };
-  if (/冬季|冬款|毛绒|棉袄|围巾|雪人|winter|snowman|scarf/.test(s)) return { id: 'winter', name: '冬季' };
+  if (/冬季|冬款|毛绒|棉袄|围巾|雪人|羽绒|雪花|winter|snowman|scarf/.test(s)) return { id: 'winter', name: '冬季' };
   if (/新年|元旦|new year/.test(s)) return { id: 'new_year', name: '新年' };
   return { id: 'evergreen', name: '四季/常规' };
 }
@@ -307,13 +310,41 @@ export class ProcurementSyncService {
 
   getBoardPayload(session) {
     const db = loadDb();
-    const pendingOrders = (db.cache.orders || [])
-      .filter((o) => Number(o.wait || 0) > 0)
+    const orders = (db.cache.orders || [])
+      .filter((o) => {
+        const wait = Number(o.wait || 0);
+        const arrived = Number(o.arrived || 0);
+        const isFinished = Number(o.status) === 9 || /完结|已完成/.test(String(o.statusText || ''));
+        const tr = db.poTrack[o.key] || null;
+        if (wait > 0) return true;
+        if (isFinished && arrived < 5) return true;
+        if (tr && tr.stage === 'closed') return true;
+        return false;
+      })
       .map((o) => {
         const tr = db.poTrack[o.key] || null;
+        const wait = Number(o.wait || 0);
+        const arrived = Number(o.arrived || 0);
+        const isFinished = Number(o.status) === 9 || /完结|已完成/.test(String(o.statusText || ''));
+        const isAutoClosedFinished = isFinished && arrived < 5;
+        const isAutoClosedLowWait = wait > 0 && wait < 5 && arrived > 0;
+        const autoClose = isAutoClosedFinished || isAutoClosedLowWait;
+
+        const stage = (tr && tr.stage) ? tr.stage : (autoClose ? 'closed' : 'ordered');
+        let closeReason = '';
+        if (stage === 'closed') {
+          if (tr && tr.stage === 'closed') closeReason = '手动结单';
+          else if (isAutoClosedFinished) closeReason = '已完结·实到<5件';
+          else if (isAutoClosedLowWait) closeReason = '待到<5件·自动结单';
+        }
+        const sea = detectSeason(o.cnName || '');
         return {
           ...o,
-          stage: (tr && tr.stage) || 'ordered',
+          seasonId: sea.id,
+          seasonName: sea.name,
+          stage,
+          closeReason,
+          isFinished,
           eta: (tr && tr.eta != null) ? tr.eta : (o.erpEta || ''),
           note: (tr && tr.note) || '',
           updatedBy: (tr && tr.updatedBy) || '',
@@ -324,7 +355,7 @@ export class ProcurementSyncService {
       .sort((a, b) => (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn));
 
     return {
-      appVersion: '1.0',
+      appVersion: '1.1',
       baseDate: new Date().toISOString().slice(0, 10),
       lastSyncAt: db.cache.poFetchedAtMs ? new Date(db.cache.poFetchedAtMs).toISOString() : '',
       syncing: this.syncing,
@@ -338,7 +369,7 @@ export class ProcurementSyncService {
         canView: Boolean(session.canView),
       },
       seasons: SEASON_META,
-      orders: pendingOrders,
+      orders,
       totalAllOrders: (db.cache.orders || []).length,
     };
   }

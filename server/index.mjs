@@ -21,6 +21,7 @@ const STAGE_LABELS = {
   ready_ship: '待发货',
   shipped_cn: '已发国内仓',
   arrived: '已到货',
+  closed: '已结单',
 };
 const MILESTONE_STAGES = new Set(['ready_ship', 'shipped_cn', 'arrived']);
 
@@ -157,6 +158,7 @@ const server = http.createServer(async (req, res) => {
       const todayMs = new Date(today + 'T00:00:00Z').getTime();
 
       const orders = (payload.orders || []).filter((o) => {
+        if (o.stage === 'closed') return false;
         if (!includeOver90 && o.orderDate) {
           const age = Math.round((todayMs - new Date(o.orderDate + 'T00:00:00Z').getTime()) / 86400000);
           if (age > 90) return false;
@@ -239,7 +241,7 @@ const server = http.createServer(async (req, res) => {
 
         const stParsed = stageCol >= 0 ? normalizeStageInput(row[stageCol]) : { empty: true };
         if (stParsed.invalid) {
-          errors.push({ rowNo, sn, sku, reason: `无法识别状态「${stParsed.raw}」（可选：已下单/排单中/生产中/质检/包装/待发货/已发国内仓/已到货）` });
+          errors.push({ rowNo, sn, sku, reason: `无法识别状态「${stParsed.raw}」（可选：已下单/排单中/生产中/质检/包装/待发货/已发国内仓/已到货/已结单）` });
           return;
         }
 
