@@ -22,22 +22,24 @@ export const SEASON_META = [
 ];
 
 function detectSeason(text = '') {
-  const s = String(text || '').toLowerCase();
+  const raw = String(text || '').toLowerCase();
+  // Strip accessory-level false positives like "雪花金底绿钻胸针" on non-winter costumes (e.g. HM100031 老奶奶)
+  const s = raw.replace(/雪花[^（）()+,，、\s]*胸针/g, '');
   if (/组合装|8件套|四季鹅服/.test(s) && !/情人|爱心|桃心|复活|兔子|圣帕|三叶草|春季|雨季|青蛙|草莓|夏季|沙滩|秋季|枫叶|冬季|雪人|圣诞|万圣|南瓜|感恩|火鸡/.test(s)) {
     return { id: 'evergreen', name: '四季/常规' };
   }
   if (/圣诞|christmas|xmas|santa|grinch|reindeer/.test(s)) return { id: 'christmas', name: '圣诞节' };
+  if (/万圣|女巫|南瓜|幽灵|木乃伊|海盗|蜘蛛|血衣|骷髅|halloween|witch|pumpkin|ghost/.test(s)) return { id: 'halloween', name: '万圣节' };
+  if (/感恩|火鸡|thanksgiving|turkey/.test(s)) return { id: 'thanksgiving', name: '感恩节' };
   if (/情人|爱心|桃心|玫瑰|valentine|heart/.test(s)) return { id: 'valentine', name: '情人节' };
   if (/圣帕|三叶草|爱尔兰|绿帽|patrick|shamrock|irish/.test(s)) return { id: 'st_patrick', name: '圣帕特里克节' };
   if (/复活|兔子|彩蛋|easter|bunny/.test(s)) return { id: 'easter', name: '复活节' };
   if (/独立日|美国|国庆|爱国|patriotic|4th of july|july 4|usa/.test(s)) return { id: 'patriotic', name: '独立日/爱国' };
   if (/开学|school|graduation|老师|书包/.test(s)) return { id: 'school', name: '开学季' };
-  if (/万圣|女巫|南瓜|幽灵|木乃伊|海盗|蜘蛛|血衣|halloween|witch|pumpkin|ghost/.test(s)) return { id: 'halloween', name: '万圣节' };
-  if (/感恩|火鸡|thanksgiving|turkey/.test(s)) return { id: 'thanksgiving', name: '感恩节' };
   if (/春季|春天|雨季|雨衣|青蛙|田园|瓢虫|碎花|蜜蜂|狂欢节|草莓|向日葵|太阳花|波点|黄色格子|蕾丝礼服|公主裙|spring|frog|rain|daisy|bee|mardi gras/.test(s)) return { id: 'spring', name: '春季' };
   if (/夏季|夏天|夏日|沙滩|泳衣|海滩|夏威夷|柠檬|冰淇淋|海军|钓鱼|西瓜|summer|beach|hawaii|lemon|sailor|fishing/.test(s)) return { id: 'summer', name: '夏季' };
   if (/秋季|秋天|枫叶|fall|autumn|maple/.test(s)) return { id: 'fall', name: '秋季' };
-  if (/冬季|冬款|毛绒|棉袄|围巾|雪人|羽绒|雪花|winter|snowman|scarf/.test(s)) return { id: 'winter', name: '冬季' };
+  if (/冬季|冬款|毛绒|棉袄|围巾|雪人|羽绒|winter|snowman|scarf/.test(s)) return { id: 'winter', name: '冬季' };
   if (/新年|元旦|new year/.test(s)) return { id: 'new_year', name: '新年' };
   return { id: 'evergreen', name: '四季/常规' };
 }
