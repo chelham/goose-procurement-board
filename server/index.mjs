@@ -7,6 +7,7 @@ import { loadDb, updatePoTrack } from './store.mjs';
 import { ProcurementSyncService } from './syncService.mjs';
 import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
 import { buildTemplateXlsx, parseSpreadsheetBuffer, normalizeStageInput, normalizeDateInput } from './excel.mjs';
+import { applyBitableRecords } from './bitableSync.mjs';
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3500);
@@ -26,6 +27,21 @@ const STAGE_LABELS = {
 const MILESTONE_STAGES = new Set(['ready_ship', 'shipped_cn', 'arrived']);
 
 const syncService = new ProcurementSyncService();
+
+function corsHeadersFor(req) {
+  const origin = String(req.headers.origin || '').trim();
+  if (!origin) return {};
+  if (/^(chrome-extension:\/\/|https:\/\/[a-z0-9-]+\.(feishu\.cn|larksuite\.com)$|http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$)/i.test(origin)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Buyer-Passcode',
+      'Access-Control-Allow-Private-Network': 'true',
+      Vary: 'Origin',
+    };
+  }
+  return {};
+}
 
 function sendJson(res, status, obj, extraHeaders = {}) {
   const body = JSON.stringify(obj);
@@ -62,8 +78,57 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
   const session = getSession(req);
+  const cors = corsHeadersFor(req);
 
   try {
+    // 0. CORS Preflight for Chrome Extension
+    if (req.method === 'OPTIONS' && pathname.startsWith('/api/po/bitable-sync')) {
+      res.writeHead(204, cors);
+      res.end();
+      return;
+    }
+
+    // 0B. Chrome Extension: Ping & auth check
+    if (req.method === 'GET' && pathname === '/api/po/bitable-sync/ping') {
+      const pass = String(req.headers['x-buyer-passcode'] || url.searchParams.get('passcode') || '').trim();
+      const authOk = session.canEdit || Boolean(pass && loginBuyer(pass));
+      const db = loadDb();
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authOk,
+          cachedOrders: (db.cache?.orders || []).length,
+          serverTime: new Date().toISOString(),
+        },
+        cors
+      );
+    }
+
+    // 0C. Chrome Extension: Receive Feishu Bitable records and sync into board (ZERO prices!)
+    if (req.method === 'POST' && pathname === '/api/po/bitable-sync') {
+      const pass = String(req.headers['x-buyer-passcode'] || '').trim();
+      const buyerAuth = session.canEdit ? { name: session.name } : (pass ? loginBuyer(pass) : null);
+      if (!buyerAuth) {
+        return sendJson(res, 401, { ok: false, error: '采购口令不正确，请在插件设置中填入与看板一致的采购编辑口令' }, cors);
+      }
+      const body = await readJsonBody(req);
+      const records = Array.isArray(body.records) ? body.records : [];
+      if (!records.length) {
+        return sendJson(res, 400, { ok: false, error: '未收到有效多维表格记录（records 为空）' }, cors);
+      }
+      const actor = String(body.source || '').trim()
+        ? `飞书插件(${String(body.source).slice(0, 20)})`
+        : '飞书多维表格插件';
+      const result = applyBitableRecords({
+        records,
+        actor,
+        dryRun: Boolean(body.dryRun),
+      });
+      return sendJson(res, 200, result, cors);
+    }
+
     // 1. Static Frontend HTML
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
       const html = fs.readFileSync(HTML_PATH, 'utf8');

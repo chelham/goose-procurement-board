@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>飞书多维表格 → 采购物流看板</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 370px;
+      background: #F5F4F0;
+      color: #111317;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 12.5px;
+      line-height: 1.45;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .head { display: flex; align-items: center; gap: 9px; }
+    .logo {
+      width: 32px; height: 32px; border-radius: 9px; background: #0D7A6F; color: #FFF;
+      display: grid; place-items: center; font-size: 16px; flex-shrink: 0;
+    }
+    .t { font-size: 14px; font-weight: 800; }
+    .s { font-size: 11px; color: #666F7F; }
+    .card {
+      background: #FFF; border: 1px solid #E5E2D9; border-radius: 10px;
+      padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .lbl { font-size: 11.5px; font-weight: 700; color: #343A46; margin-bottom: 3px; display: block; }
+    input[type="text"], input[type="password"], textarea {
+      width: 100%; border: 1px solid #D2CEC2; border-radius: 7px; padding: 6px 8px;
+      font-size: 12px; color: #111317; font-family: inherit; outline: none;
+    }
+    input:focus, textarea:focus { border-color: #0D7A6F; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 7px 11px; border-radius: 8px; border: 1px solid #D2CEC2;
+      background: #FFF; color: #111317; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .btn:hover { background: #F7F6F2; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-p { background: #0D7A6F; border-color: #0D7A6F; color: #FFF; }
+    .btn-p:hover { background: #0A635A; }
+    .btn-soft { background: #E6F4F1; border-color: #A7DDD4; color: #0D7A6F; }
+    .tag {
+      display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px;
+      font-size: 11px; font-weight: 700;
+    }
+    .tag-ok { background: #ECFDF3; color: #067647; }
+    .tag-wn { background: #FFFAEB; color: #B54708; }
+    .tag-dg { background: #FEF3F2; color: #B42318; }
+    .tag-n { background: #EFECE4; color: #343A46; }
+    .msg { font-size: 11.5px; padding: 7px 9px; border-radius: 7px; display: none; }
+    .msg.show { display: block; }
+    .msg.ok { background: #ECFDF3; color: #067647; border: 1px solid #A6F4C5; }
+    .msg.err { background: #FEF3F2; color: #B42318; border: 1px solid #FECDCA; }
+    .chk { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
+    details summary { cursor: pointer; font-weight: 700; color: #343A46; font-size: 12px; }
+    .log-box {
+      max-height: 110px; overflow-y: auto; font-size: 11px; color: #343A46;
+      background: #F7F6F2; border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="logo">🚚</div>
+    <div>
+      <div class="t">飞书多维表格 → 采购看板</div>
+      <div class="s">零价格 · 局域网直连 · 改完自动同步</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <span style="font-weight:700">当前捕获状态</span>
+      <span id="capBadge" class="tag tag-n">检测中...</span>
+    </div>
+    <div id="capDetail" class="s">打开飞书「采购订单表」后自动抓取 PO号、SPU、生产进度与计划到货日期</div>
+    <button id="btnPush" class="btn btn-p" style="width:100%">🚀 立即推送到采购看板</button>
+    <div id="feedback" class="msg"></div>
+    <div id="lastBox" class="log-box" style="display:none"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <span style="font-weight:700">看板连接设置</span>
+      <button id="btnPing" class="btn btn-soft" style="padding:3px 8px;font-size:11px">🔔 测试连通</button>
+    </div>
+    <div>
+      <label class="lbl" for="boardUrl">采购看板网址（本机或局域网 IP）</label>
+      <input id="boardUrl" type="text" placeholder="http://localhost:3500 或 http://192.168.x.x:3500" />
+    </div>
+    <div>
+      <label class="lbl" for="passcode">采购编辑口令（与 .env 中 BUYER_PASSCODE 一致）</label>
+      <input id="passcode" type="password" placeholder="默认 8888" />
+    </div>
+    <label class="chk">
+      <input id="autoPush" type="checkbox" checked />
+      ⚡ 在飞书表格打开或修改后自动推送（3秒防抖）
+    </label>
+  </div>
+
+  <div class="card">
+    <details>
+      <summary>📋 万能兜底：复制飞书表格粘贴同步</summary>
+      <div class="s" style="margin:6px 0">若飞书前端升级导致未自动捕获，在飞书多维表格里按 <b>Ctrl+A</b> 全选 → <b>Ctrl+C</b> 复制，粘贴到下面点同步即可（支持表头：PO号、SPU、生产进度、预计发货时间、实际发货日期、发货数量、计划到货日期）：</div>
+      <textarea id="pasteBox" rows="4" placeholder="在此粘贴飞书复制的表格内容..."></textarea>
+      <button id="btnPasteSync" class="btn btn-soft" style="width:100%;margin-top:6px">📋 解析粘贴内容并推送看板</button>
+    </details>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

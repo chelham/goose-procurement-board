@@ -1,0 +1,226 @@
+import { loadDb, poTrackKey, updatePoTrack } from './store.mjs';
+
+const STAGE_RANK = {
+  ordered: 1,
+  scheduling: 2,
+  producing: 3,
+  packing: 4,
+  ready_ship: 5,
+  shipped_cn: 6,
+  arrived: 7,
+  closed: 8,
+};
+
+export const STAGE_ZH_LABELS = {
+  ordered: '已下单',
+  scheduling: '排单中',
+  producing: '生产中',
+  packing: '质检/包装',
+  ready_ship: '待发货',
+  shipped_cn: '已发国内仓',
+  arrived: '已到货',
+  closed: '已结单',
+};
+
+export function normalizeDateYmd(v) {
+  if (v == null || v === '') return '';
+  if (typeof v === 'number' && Number.isFinite(v) && v > 1000000000) {
+    const ms = v < 1e11 ? v * 1000 : v;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) {
+      // Shift +8h for China timezone so midnight CST timestamps stay on the right calendar day
+      const cn = new Date(d.getTime() + 8 * 3600 * 1000);
+      return cn.toISOString().slice(0, 10);
+    }
+  }
+  const s = String(v).trim();
+  if (!s) return '';
+  if (/^\d{10,13}$/.test(s)) return normalizeDateYmd(Number(s));
+  const m = s.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (m) {
+    return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  }
+  return '';
+}
+
+export function mapBitableStage(rawText) {
+  const s = String(rawText || '').trim();
+  if (!s) return '';
+  if (/(订单完结|已完结|已结单|完结|结单|closed)/i.test(s)) return 'closed';
+  if (/(已经签收|已签收|已到货|已入库|全部到货|部分到货|arrived)/i.test(s)) return 'arrived';
+  if (/(已经发货|已发货|已发国内仓|发货中|在途|发国内仓|shipped)/i.test(s)) return 'shipped_cn';
+  if (/(待发货|已备货|待提货|ready)/i.test(s)) return 'ready_ship';
+  if (/(质检|包装|查验|packing)/i.test(s)) return 'packing';
+  if (/(生产中|制作中|加工中|缝制|生产|producing)/i.test(s)) return 'producing';
+  if (/(排单|待生产|scheduling)/i.test(s)) return 'scheduling';
+  if (/(已下单|待下单|未排单|ordered)/i.test(s)) return 'ordered';
+  return '';
+}
+
+function extractModelCode(sku = '') {
+  const m = String(sku || '').toUpperCase().match(/(HM\d{4,6}|IG\d{4,6})/);
+  return m ? m[1] : '';
+}
+
+function buildFeishuSummary(rec) {
+  const parts = [];
+  const shipQty = Number(rec.shipQty || 0);
+  const actualShip = normalizeDateYmd(rec.actualShipDate);
+  const planShip = normalizeDateYmd(rec.planShipDate);
+  const remark = String(rec.remark || '').trim();
+
+  if (shipQty > 0) parts.push(`实发${Math.round(shipQty)}件`);
+  if (actualShip) parts.push(`${actualShip.slice(5)}已发`);
+  else if (planShip) parts.push(`预计${planShip.slice(5)}发`);
+  if (remark) parts.push(remark.slice(0, 60));
+
+  return parts.length ? `[飞书] ${parts.join(' · ')}` : '';
+}
+
+function mergeFeishuNote(prevNote = '', feishuTag = '') {
+  const cleanPrev = String(prevNote || '').trim();
+  if (!feishuTag) return cleanPrev;
+  // Strip any previous [飞书] segment so repeated syncs stay cleanly idempotent
+  const manualOnly = cleanPrev
+    .replace(/\s*\|\s*\[飞书\][^|]*$/g, '')
+    .replace(/^\[飞书\][^|]*(\s*\|\s*)?/g, '')
+    .trim();
+  return manualOnly ? `${manualOnly} | ${feishuTag}` : feishuTag;
+}
+
+export function applyBitableRecords({ records = [], actor = '飞书多维表格同步', dryRun = false } = {}) {
+  const db = loadDb();
+  const orders = Array.isArray(db.cache?.orders) ? db.cache.orders : [];
+
+  // Index cached orders for fast exact + fallback matching
+  const byExactKey = new Map();
+  const bySnModel = new Map();
+  const bySn = new Map();
+  for (const o of orders) {
+    byExactKey.set(o.key, o);
+    const snUp = String(o.sn || '').trim().toUpperCase();
+    if (!snUp) continue;
+    if (!bySn.has(snUp)) bySn.set(snUp, []);
+    bySn.get(snUp).push(o);
+    const model = extractModelCode(o.sku);
+    if (model) {
+      const smk = `${snUp}_${model}`;
+      if (!bySnModel.has(smk)) bySnModel.set(smk, []);
+      bySnModel.get(smk).push(o);
+    }
+  }
+
+  let matched = 0;
+  let updated = 0;
+  let unchanged = 0;
+  const unmatchedSamples = [];
+  const updatedItems = [];
+
+  for (const raw of records) {
+    if (!raw || typeof raw !== 'object') continue;
+    const sn = String(raw.sn || raw.po || raw['PO号'] || raw['采购单号'] || '').trim();
+    const sku = String(raw.sku || raw.spu || raw['SPU'] || raw['SKU'] || '').trim();
+    if (!sn) continue;
+
+    const snUp = sn.toUpperCase();
+    const skuUp = sku.toUpperCase();
+    let targets = [];
+    if (skuUp && byExactKey.has(poTrackKey(sn, skuUp))) {
+      targets = [byExactKey.get(poTrackKey(sn, skuUp))];
+    } else if (skuUp) {
+      const model = extractModelCode(skuUp);
+      if (model && bySnModel.has(`${snUp}_${model}`)) {
+        targets = bySnModel.get(`${snUp}_${model}`);
+      }
+    } else if (bySn.has(snUp)) {
+      targets = bySn.get(snUp);
+    }
+
+    if (!targets.length) {
+      if (unmatchedSamples.length < 20) unmatchedSamples.push({ sn, sku });
+      continue;
+    }
+
+    const mappedStage = mapBitableStage(raw.stageText || raw.stage || raw['生产进度'] || '');
+    const eta = normalizeDateYmd(raw.eta || raw.planArriveDate || raw['计划到货日期'] || raw['预计到货日期'] || '');
+    const feishuSummary = buildFeishuSummary({
+      planShipDate: raw.planShipDate || raw['预计发货时间'] || '',
+      actualShipDate: raw.actualShipDate || raw['实际发货日期'] || '',
+      shipQty: raw.shipQty || raw['发货数量'] || 0,
+      remark: raw.remark || raw['备注'] || raw['物流单号'] || '',
+    });
+
+    for (const o of targets) {
+      matched++;
+      const tr = db.poTrack[o.key] || {};
+      const wait = Number(o.wait || 0);
+      const arrived = Number(o.arrived || 0);
+      const isLingxingFullArrived = wait === 0 && arrived >= 5;
+      const curStage = tr.stage || (isLingxingFullArrived ? 'closed' : (arrived > 0 ? 'arrived' : 'ordered'));
+
+      const patch = {};
+      const diffs = [];
+
+      // Stage protection: never downgrade Lingxing fully-arrived or Lingxing-arrived orders backwards!
+      if (mappedStage && mappedStage !== curStage) {
+        const allowStageChange = (() => {
+          if (isLingxingFullArrived) return false;
+          if (arrived > 0 && curStage === 'arrived' && (STAGE_RANK[mappedStage] || 0) < STAGE_RANK.arrived) {
+            return false;
+          }
+          return true;
+        })();
+        if (allowStageChange) {
+          patch.stage = mappedStage;
+          diffs.push(`状态:${STAGE_ZH_LABELS[curStage] || curStage}->${STAGE_ZH_LABELS[mappedStage] || mappedStage}`);
+        }
+      }
+
+      if (eta && eta !== (tr.eta || o.erpEta || '')) {
+        patch.eta = eta;
+        diffs.push(`ETA:${tr.eta || o.erpEta || '未设'}->${eta}`);
+      }
+
+      if (feishuSummary) {
+        const mergedNote = mergeFeishuNote(tr.note || '', feishuSummary);
+        if (mergedNote !== (tr.note || '')) {
+          patch.note = mergedNote;
+          diffs.push('备注同步');
+        }
+      }
+
+      if (diffs.length === 0) {
+        unchanged++;
+        continue;
+      }
+
+      if (!dryRun) {
+        updatePoTrack({
+          sn: o.sn,
+          sku: o.sku,
+          stage: patch.stage,
+          eta: patch.eta,
+          note: patch.note,
+          actor,
+        });
+      }
+      updated++;
+      if (updatedItems.length < 40) {
+        updatedItems.push({ sn: o.sn, sku: o.sku, diff: diffs.join('；') });
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    dryRun,
+    totalReceived: records.length,
+    matched,
+    updated,
+    unchanged,
+    unmatched: unmatchedSamples.length,
+    unmatchedSamples,
+    updatedItems,
+    syncedAt: new Date().toISOString(),
+  };
+}
