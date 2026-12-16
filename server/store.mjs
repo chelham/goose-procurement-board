@@ -86,6 +86,8 @@ export function updatePoTrack({ sn, sku, stage, eta, note, actor }) {
   if (stage !== undefined && stage !== prev.stage) {
     changes.push(`状态: ${prev.stage || '默认'} -> ${stage}`);
     next.stage = String(stage);
+    const cachedOrder = (db.cache?.orders || []).find((o) => o.key === key);
+    next.lastArrivedAck = Number(cachedOrder?.arrived || 0);
   }
   if (eta !== undefined && eta !== (prev.eta || '')) {
     changes.push(`预计到货: ${prev.eta || '未设'} -> ${eta || '清空'}`);

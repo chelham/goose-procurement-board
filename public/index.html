@@ -949,7 +949,10 @@
         if (!res.ok || !json.ok) throw new Error(json.error || ('HTTP ' + res.status));
         if (json.board) BOARD = json.board;
         render();
-        toast(json.newlyArrived > 0 ? ('✅ 同步完成，发现 ' + json.newlyArrived + ' 笔新到货已合并推送飞书') : '✅ 已同步领星最新采购单');
+        const parts = [];
+        if (json.newlyArrived > 0) parts.push('发现 ' + json.newlyArrived + ' 笔领星新入库');
+        if (json.autoStageUpdated > 0) parts.push('已自动更新 ' + json.autoStageUpdated + ' 笔为「✅ 已到货」');
+        toast(parts.length ? ('✅ 同步完成：' + parts.join('，')) : '✅ 已同步领星最新采购单');
       } catch (err) {
         toast('同步失败：' + err.message);
       } finally {
@@ -1317,8 +1320,15 @@
     });
 
     loadBoard(false);
-    // Quiet 60s auto-refresh for readonly office viewers
-    setInterval(function () { if (!EMBEDDED_DATA && !canEditNow()) loadBoard(true); }, 60000);
+    // Quiet 60s auto-refresh (also picks up backend Lingxing arrival auto-updates when buyer is idle)
+    setInterval(function () {
+      if (EMBEDDED_DATA) return;
+      const ae = document.activeElement;
+      const tag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (document.querySelector('.modal-bg.open, .db.open')) return;
+      loadBoard(true);
+    }, 60000);
   </script>
 </body>
 </html>

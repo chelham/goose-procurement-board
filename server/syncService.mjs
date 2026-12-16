@@ -273,18 +273,72 @@ export class ProcurementSyncService {
         }
       }
 
-      // Detect real ERP arrival deltas -> auto-push to Feishu!
+      // Detect real ERP arrival deltas -> auto-push to Feishu AND auto-update stage to 'arrived'!
+      const STAGE_ZH = {
+        ordered: '已下单',
+        scheduling: '排单中',
+        producing: '生产中',
+        packing: '质检/包装',
+        ready_ship: '待发货',
+        shipped_cn: '已发国内仓',
+        arrived: '已到货',
+        closed: '已结单',
+      };
       const snap = db.arrivalSnapshot;
       const newlyArrived = [];
+      const deltaByKey = new Map();
       const nextByKey = { ...(snap.byKey || {}) };
 
       for (const o of flat) {
         const prev = snap.byKey[o.key];
         if (snap.initialized && typeof prev === 'number' && o.arrived > prev) {
-          newlyArrived.push({ ...o, delta: o.arrived - prev });
+          const delta = o.arrived - prev;
+          newlyArrived.push({ ...o, delta });
+          deltaByKey.set(o.key, delta);
         }
         nextByKey[o.key] = o.arrived;
       }
+
+      // Auto-update panel stage to 'arrived' whenever Lingxing records inbound arrival and current stage is not 'arrived'/'closed'
+      const nowIso = new Date().toISOString();
+      let autoStageUpdated = 0;
+      for (const o of flat) {
+        if (Number(o.arrived || 0) <= 0) continue;
+        const tr = db.poTrack[o.key] || null;
+        const curStage = (tr && tr.stage) ? tr.stage : '';
+        if (curStage === 'arrived' || curStage === 'closed') continue;
+
+        const isAutoClosedLowWait = Number(o.wait || 0) > 0 && Number(o.wait || 0) < 5 && Number(o.arrived || 0) > 0;
+        if (!curStage && isAutoClosedLowWait) continue;
+
+        const delta = deltaByKey.get(o.key) || 0;
+        const hasNewInbound = delta > 0;
+        const hasUnackedArrival = Number(o.arrived || 0) > Number(tr?.lastArrivedAck ?? 0);
+
+        if (hasNewInbound || (curStage && hasUnackedArrival)) {
+          db.poTrack[o.key] = {
+            ...(tr || {}),
+            stage: 'arrived',
+            lastArrivedAck: Number(o.arrived || 0),
+            updatedBy: '领星入库自动更新',
+            updatedAt: nowIso,
+          };
+          const prevLabel = STAGE_ZH[curStage] || '已下单';
+          const detail = delta > 0
+            ? `领星新入库 +${delta} 件，累计已到 ${o.arrived}/${o.qty} 件`
+            : `领星已入库 ${o.arrived}/${o.qty} 件`;
+          db.auditLog.unshift({
+            time: nowIso,
+            actor: '领星入库自动更新',
+            key: o.key,
+            sn: o.sn,
+            sku: o.sku,
+            changes: `状态: ${prevLabel} -> 已到货（${detail}）`,
+          });
+          autoStageUpdated++;
+        }
+      }
+      if (db.auditLog.length > 300) db.auditLog.length = 300;
 
       db.arrivalSnapshot = { initialized: true, byKey: nextByKey };
       db.cache.orders = flat;
@@ -296,7 +350,7 @@ export class ProcurementSyncService {
         await sendArrivalCard(newlyArrived);
       }
 
-      return { ok: true, fromCache: false, count: flat.length, newlyArrived: newlyArrived.length };
+      return { ok: true, fromCache: false, count: flat.length, newlyArrived: newlyArrived.length, autoStageUpdated };
     } catch (err) {
       this.lastError = err.message || String(err);
       console.error('[syncPurchaseOrders] failed:', this.lastError);
@@ -332,7 +386,9 @@ export class ProcurementSyncService {
         const isAutoClosedLowWait = wait > 0 && wait < 5 && arrived > 0;
         const autoClose = isAutoClosedFinished || isAutoClosedLowWait;
 
-        const stage = (tr && tr.stage) ? tr.stage : (autoClose ? 'closed' : 'ordered');
+        const stage = (tr && tr.stage)
+          ? tr.stage
+          : (autoClose ? 'closed' : (arrived > 0 ? 'arrived' : 'ordered'));
         let closeReason = '';
         if (stage === 'closed') {
           if (tr && tr.stage === 'closed') closeReason = '手动结单';
@@ -357,7 +413,7 @@ export class ProcurementSyncService {
       .sort((a, b) => (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn));
 
     return {
-      appVersion: '1.1',
+      appVersion: '1.2',
       baseDate: new Date().toISOString().slice(0, 10),
       lastSyncAt: db.cache.poFetchedAtMs ? new Date(db.cache.poFetchedAtMs).toISOString() : '',
       syncing: this.syncing,
