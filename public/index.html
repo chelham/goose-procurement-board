@@ -535,10 +535,6 @@
           : ('<div class="b tnum">' + esc(o.eta || '待排期') + '</div><div style="margin-top:3px">' + etaTag + '</div>' + (o.arrived > 0 ? arrBadgeHtml : ''));
       }
 
-      const noteCell = editable
-        ? ('<input class="ctl" style="width:100%;padding:4px 7px" value="' + esc(o.note) + '" placeholder="' + esc(o.remark || '填工厂排期/物流单号...') + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{note:this.value})" />')
-        : ('<div style="font-size:12px;color:var(--ink2);max-width:240px;word-break:break-word">' + esc(o.note || o.remark || '—') + '</div>');
-
       // Last updated line shown directly beneath PO号!
       let poUpdateLine = '';
       if (o.updatedAt) {
@@ -567,15 +563,14 @@
         + '<td class="tnum" style="min-width:175px;white-space:nowrap"><div class="row-w" style="gap:6px"><span class="b" style="font-size:13.5px">' + esc(o.orderDate || '-') + '</span>' + dateBadgeHtml + '</div>'
         + '<div class="sub" style="margin-top:3px;font-family:monospace;font-size:11px">' + esc(o.sn) + ' · ' + esc(o.wh) + (o.buyer ? (' · ' + esc(o.buyer)) : '') + '</div>'
         + poUpdateLine + '</td>'
-        + '<td style="min-width:245px"><div class="row-w" style="flex-wrap:nowrap;gap:9px">' + thumb
+        + '<td style="min-width:265px"><div class="row-w" style="flex-wrap:nowrap;gap:9px">' + thumb
         + '<div style="min-width:0"><div class="b" style="font-size:12.5px">' + esc(o.code) + ' <span class="sub" style="font-weight:500">' + esc(o.sku) + '</span></div>'
-        + '<div class="sub" style="font-size:11px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(o.cnName || o.seasonName) + '</div>'
+        + '<div class="sub" style="font-size:11px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(o.cnName || o.seasonName) + '</div>'
         + '<div class="sub" style="font-size:10.5px">' + seaIcon + esc(o.seasonName) + (o.principal && o.principal !== '未分配' ? (' · 运营 ' + esc(o.principal)) : '') + '</div></div></div></td>'
-        + '<td class="tnum" style="min-width:135px"><div class="row-w" style="gap:6px">' + waitTopHtml + '</div>'
+        + '<td class="tnum" style="min-width:140px"><div class="row-w" style="gap:6px">' + waitTopHtml + '</div>'
         + '<div class="sub" style="font-size:11px">已到 ' + o.arrived + ' / 采购 ' + o.qty + '</div><div class="pbar" style="margin-top:3px"><div class="pbar-f" style="width:' + pctArr + '%"></div></div></td>'
-        + '<td style="min-width:175px;white-space:nowrap">' + stageCell + '</td>'
-        + '<td style="min-width:215px;white-space:nowrap">' + etaCell + '</td>'
-        + '<td style="min-width:195px">' + noteCell + '</td></tr>';
+        + '<td style="min-width:185px;white-space:nowrap">' + stageCell + '</td>'
+        + '<td style="min-width:225px;white-space:nowrap">' + etaCell + '</td></tr>';
     }
 
     function render(patchRowKey) {
@@ -994,9 +989,9 @@
       const col5Header = isClosedView ? '实际入库时间（领星大批货）' : '预计到货 / 实际入库时间';
       const tbl = '<div class="card" style="overflow:hidden"><div class="c-head"><h2 id="tblHeadTitle">' + esc(tblTitleText) + '</h2><span class="sub">全程隐藏单价与金额 · 点产品图放大</span></div>'
         + '<div id="mainTableWrap" class="tw" style="max-height:68vh"><table class="ct"><thead><tr>'
-        + '<th>下单时间 / 采购单号 / 最近更新</th><th>产品图 / 编号 / SKU / 季节</th><th>采购 / 已到 / 待到</th><th>物流跟进状态</th><th>' + col5Header + '</th><th>工厂 / 物流备注</th>'
+        + '<th>下单时间 / 采购单号 / 最近更新</th><th>产品图 / 编号 / SKU / 季节</th><th>采购 / 已到 / 待到</th><th>物流跟进状态</th><th>' + col5Header + '</th>'
         + '</tr></thead><tbody>'
-        + (fil.map(function (o) { return buildRowHtml(o, editable); }).join('') || '<tr><td colspan="6" class="empty">' + emptyMsg + '</td></tr>')
+        + (fil.map(function (o) { return buildRowHtml(o, editable); }).join('') || '<tr><td colspan="5" class="empty">' + emptyMsg + '</td></tr>')
         + '</tbody></table></div></div>';
 
       app.innerHTML = '<div id="topSummarySlot" style="display:flex;flex-direction:column;gap:12px">' + topHtml + '</div>' + tbl;
