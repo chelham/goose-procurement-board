@@ -472,30 +472,28 @@ export class ProcurementSyncService {
         arrivedAtSource: '手动标注',
       };
     }
-    const arrived = Number(o.arrived || 0);
-    const qty = Number(o.qty || 0);
 
-    // Priority 1: Live-captured batch history -> pick the LARGEST bulk cargo batch (ignore tiny 1~4 pc sample/tail!)
-    if (Array.isArray(batches) && batches.length > 0) {
-      const bulkThreshold = Math.max(5, Math.round(qty * 0.3));
-      const bulkBatches = batches.filter((b) => Number(b.delta || 0) >= bulkThreshold);
-      const pool = bulkBatches.length > 0 ? bulkBatches : batches;
-      let best = pool[0];
-      for (const b of pool) {
-        if (Number(b.delta || 0) > Number(best.delta || 0)) best = b;
+    const lx = resolveLingxingArrivalInfo(o, batches, receiveTimes);
+
+    // If both Lingxing and saved poTrack have arrival times:
+    // Whenever Feishu/saved arrival time is LATER than Lingxing's arrival time, Lingxing ALWAYS wins!
+    if (lx.arrivedAt && tr && tr.arrivedAt) {
+      const trSrc = String(tr.arrivedAtSource || '');
+      const trTime = String(tr.arrivedTimeFull || tr.arrivedAt).slice(0, 16);
+      const lxTime = String(lx.arrivedTimeFull || lx.arrivedAt).slice(0, 16);
+      if (trTime > lxTime || (trSrc.includes('飞书') && tr.arrivedAt >= lx.arrivedAt)) {
+        return lx;
       }
-      if (best && (best.date || best.time)) {
-        const ymd = String(best.date || best.time).slice(0, 10);
-        const full = best.time ? String(best.time).replace('T', ' ').slice(0, 16) : ymd;
-        return {
-          arrivedAt: ymd,
-          arrivedTimeFull: full,
-          arrivedAtSource: `领星大批货入库 (+${best.delta}件)`,
-        };
-      }
+      // Keep earlier recorded arrival time (e.g. earlier Lingxing bulk batch)
+      return {
+        arrivedAt: tr.arrivedAt,
+        arrivedTimeFull: tr.arrivedTimeFull || tr.arrivedAt,
+        arrivedAtSource: tr.arrivedAtSource || '已保存入库时间',
+      };
     }
 
-    // Priority 2: Previously saved permanent arrivedAt in poTrack (never lose recorded date!)
+    if (lx.arrivedAt) return lx;
+
     if (tr && tr.arrivedAt) {
       return {
         arrivedAt: tr.arrivedAt,
@@ -504,43 +502,12 @@ export class ProcurementSyncService {
       };
     }
 
-    // Priority 3: Lingxing purchase_order_detail.receive[] timestamps
-    if (Array.isArray(receiveTimes) && receiveTimes.length > 0) {
-      const latest = String(receiveTimes[receiveTimes.length - 1] || '').trim();
-      if (latest) {
-        return {
-          arrivedAt: latest.slice(0, 10),
-          arrivedTimeFull: latest.slice(0, 16),
-          arrivedAtSource: receiveTimes.length > 1 ? `领星入库记录(共${receiveTimes.length}批)` : '领星入库记录',
-        };
-      }
-    }
-
-    // Priority 4: Lingxing purchase_order_page_list purchase_sign_time / finish_time
-    if (arrived > 0) {
-      const sign = String(o.purchaseSignTime || '').trim();
-      if (sign) {
-        return {
-          arrivedAt: sign.slice(0, 10),
-          arrivedTimeFull: sign.slice(0, 16),
-          arrivedAtSource: '领星签收入库',
-        };
-      }
-      const fin = String(o.finishTime || '').trim();
-      if (fin) {
-        return {
-          arrivedAt: fin.slice(0, 10),
-          arrivedTimeFull: fin.slice(0, 16),
-          arrivedAtSource: '领星完结入库',
-        };
-      }
-    }
-
     return { arrivedAt: '', arrivedTimeFull: '', arrivedAtSource: '' };
   }
 
   getBoardPayload(session) {
     const db = loadDb();
+    const todayCn = todayCnYmd();
     const orders = (db.cache.orders || [])
       .filter((o) => {
         // Keep ALL active pending orders AND ALL arrived / finished / closed orders!
@@ -588,7 +555,9 @@ export class ProcurementSyncService {
 
         const batches = Array.isArray(db.arrivalHistory?.[o.key]) ? db.arrivalHistory[o.key] : [];
         const receiveTimes = Array.isArray(db.cache.poReceiveBySn?.[o.sn]) ? db.cache.poReceiveBySn[o.sn] : [];
+        const lxInfo = resolveLingxingArrivalInfo(o, batches, receiveTimes);
         const bulkInfo = this.resolveBulkArrivalInfo(o, tr, batches, receiveTimes);
+        const recentLxArrived = isRecentLingxingArrived({ arrived, lxArrivedAt: lxInfo.arrivedAt }, todayCn, 2);
 
         const sea = detectSeason(o.cnName || '');
         return {
@@ -602,6 +571,10 @@ export class ProcurementSyncService {
           arrivedAt: bulkInfo.arrivedAt,
           arrivedTimeFull: bulkInfo.arrivedTimeFull,
           arrivedAtSource: bulkInfo.arrivedAtSource,
+          lxArrivedAt: lxInfo.arrivedAt,
+          lxArrivedTimeFull: lxInfo.arrivedTimeFull,
+          lxArrivedSource: lxInfo.arrivedAtSource,
+          recentLxArrived,
           receiveTimes,
           arrivalBatches: batches,
           eta: (tr && tr.eta != null) ? tr.eta : (o.erpEta || ''),
@@ -614,8 +587,8 @@ export class ProcurementSyncService {
       .sort((a, b) => (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn));
 
     return {
-      appVersion: '1.3',
-      baseDate: new Date().toISOString().slice(0, 10),
+      appVersion: '1.5',
+      baseDate: todayCn,
       lastSyncAt: db.cache.poFetchedAtMs ? new Date(db.cache.poFetchedAtMs).toISOString() : '',
       syncing: this.syncing,
       lastError: this.lastError,
@@ -632,4 +605,81 @@ export class ProcurementSyncService {
       totalAllOrders: (db.cache.orders || []).length,
     };
   }
+}
+
+export function todayCnYmd() {
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+export function resolveLingxingArrivalInfo(o, batches = [], receiveTimes = []) {
+  const arrived = Number(o?.arrived || 0);
+  if (arrived <= 0) {
+    return { arrivedAt: '', arrivedTimeFull: '', arrivedAtSource: '' };
+  }
+  const qty = Number(o?.qty || 0);
+
+  // Priority 1: Live-captured batch history -> pick the LARGEST bulk cargo batch (ignore tiny 1~4 pc sample/tail!)
+  if (Array.isArray(batches) && batches.length > 0) {
+    const bulkThreshold = Math.max(5, Math.round(qty * 0.3));
+    const bulkBatches = batches.filter((b) => Number(b.delta || 0) >= bulkThreshold);
+    const pool = bulkBatches.length > 0 ? bulkBatches : batches;
+    let best = pool[0];
+    for (const b of pool) {
+      if (Number(b.delta || 0) > Number(best.delta || 0)) best = b;
+    }
+    if (best && (best.date || best.time)) {
+      const ymd = String(best.date || best.time).slice(0, 10);
+      const full = best.time ? String(best.time).replace('T', ' ').slice(0, 16) : ymd;
+      return {
+        arrivedAt: ymd,
+        arrivedTimeFull: full,
+        arrivedAtSource: `领星大批货入库 (+${best.delta}件)`,
+      };
+    }
+  }
+
+  // Priority 2: Lingxing purchase_order_detail.receive[] timestamps
+  if (Array.isArray(receiveTimes) && receiveTimes.length > 0) {
+    const latest = String(receiveTimes[receiveTimes.length - 1] || '').trim();
+    if (latest) {
+      return {
+        arrivedAt: latest.slice(0, 10),
+        arrivedTimeFull: latest.slice(0, 16),
+        arrivedAtSource: receiveTimes.length > 1 ? `领星入库记录(共${receiveTimes.length}批)` : '领星入库记录',
+      };
+    }
+  }
+
+  // Priority 3: Lingxing purchase_order_page_list purchase_sign_time / finish_time
+  if (arrived > 0) {
+    const sign = String(o?.purchaseSignTime || '').trim();
+    if (sign) {
+      return {
+        arrivedAt: sign.slice(0, 10),
+        arrivedTimeFull: sign.slice(0, 16),
+        arrivedAtSource: '领星签收入库',
+      };
+    }
+    const fin = String(o?.finishTime || '').trim();
+    if (fin) {
+      return {
+        arrivedAt: fin.slice(0, 10),
+        arrivedTimeFull: fin.slice(0, 16),
+        arrivedAtSource: '领星完结入库',
+      };
+    }
+  }
+
+  return { arrivedAt: '', arrivedTimeFull: '', arrivedAtSource: '' };
+}
+
+export function isRecentLingxingArrived(o, baseDateYmd = todayCnYmd(), days = 2) {
+  if (!o || Number(o.arrived || 0) <= 0) return false;
+  const lxDate = String(o.lxArrivedAt || '').slice(0, 10);
+  if (!lxDate) return false;
+  const todayMs = new Date(`${baseDateYmd}T00:00:00Z`).getTime();
+  const arrMs = new Date(`${lxDate}T00:00:00Z`).getTime();
+  if (Number.isNaN(todayMs) || Number.isNaN(arrMs)) return false;
+  const diff = Math.round((todayMs - arrMs) / 86400000);
+  return diff >= 0 && diff <= days;
 }

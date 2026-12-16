@@ -80,7 +80,7 @@ export function poTrackKey(sn, sku) {
   return `${String(sn || '').trim()}_${String(sku || '').trim().toUpperCase()}`;
 }
 
-export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, note, actor }) {
+export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, arrivedTimeFull, arrivedAtSource, arrivedAtManual, note, actor }) {
   const db = loadDb();
   const key = poTrackKey(sn, sku);
   const prev = db.poTrack[key] || {};
@@ -104,13 +104,13 @@ export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, note, actor }) {
       next.eta = cleanEta;
     }
   }
-  if (arrivedAt !== undefined && arrivedAt !== (prev.arrivedAt || '')) {
+  if (arrivedAt !== undefined && (arrivedAt !== (prev.arrivedAt || '') || (arrivedTimeFull && arrivedTimeFull !== (prev.arrivedTimeFull || '')))) {
     const cleanArr = String(arrivedAt || '').slice(0, 10);
     changes.push(`实际入库时间: ${prev.arrivedAt || '未记'} -> ${cleanArr || '清空'}`);
     next.arrivedAt = cleanArr;
-    next.arrivedTimeFull = cleanArr;
-    next.arrivedAtSource = cleanArr ? '手动标注' : '';
-    next.arrivedAtManual = Boolean(cleanArr);
+    next.arrivedTimeFull = cleanArr ? String(arrivedTimeFull || cleanArr).slice(0, 16) : '';
+    next.arrivedAtSource = cleanArr ? (arrivedAtSource || '手动标注') : '';
+    next.arrivedAtManual = cleanArr ? (arrivedAtManual !== undefined ? Boolean(arrivedAtManual) : true) : false;
   }
   if (note !== undefined && note !== (prev.note || '')) {
     changes.push(`备注更新`);

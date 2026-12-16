@@ -385,7 +385,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, r.ok ? 200 : 500, { ...r, board: syncService.getBoardPayload(session) });
     }
 
-    // 7. Buyer-only: One-click grouped summary push to Feishu (replaces noisy per-edit pushes!)
+    // 7. Buyer-only: One-click grouped summary push to Feishu (supports per-order selectedKeys + recent 2d Lingxing arrived!)
     if (req.method === 'POST' && pathname === '/api/feishu/summary') {
       if (!session.canEdit) {
         return sendJson(res, 403, { ok: false, error: '仅采购登录后可一键汇总推送飞书' });
@@ -394,34 +394,52 @@ const server = http.createServer(async (req, res) => {
       const onlyTodayUpdated = Boolean(body.onlyTodayUpdated);
       const includeOver90 = Boolean(body.includeOver90);
       const hideTail = Boolean(body.hideTail);
+      const includeRecentLxArrived = body.includeRecentLxArrived !== false;
+      const hasSelectedKeys = Array.isArray(body.selectedKeys);
+      const selectedSet = hasSelectedKeys
+        ? new Set(body.selectedKeys.map((k) => String(k || '').trim()).filter(Boolean))
+        : null;
+
       const payload = syncService.getBoardPayload(session);
       const today = payload.baseDate;
       const todayMs = new Date(today + 'T00:00:00Z').getTime();
 
       const filtered = (payload.orders || []).filter((o) => {
-        if (o.stage !== 'shipped_cn' && o.stage !== 'arrived') return false;
-        if (!includeOver90 && o.orderDate) {
-          const age = Math.round((todayMs - new Date(o.orderDate + 'T00:00:00Z').getTime()) / 86400000);
-          if (age > 90) return false;
+        const isRecentLx = includeRecentLxArrived && Boolean(o.recentLxArrived);
+        const isStageEligible = o.stage === 'shipped_cn' || o.stage === 'arrived';
+        if (!isStageEligible && !isRecentLx) return false;
+
+        // When user explicitly checked specific orders in the modal, honor their exact checklist!
+        if (selectedSet) {
+          return selectedSet.has(o.key);
         }
-        if (hideTail && o.qty > 0 && o.wait <= 10 && (o.arrived / o.qty) >= 0.9) return false;
-        if (onlyTodayUpdated && !(o.updatedAt && o.updatedAt.slice(0, 10) === today)) return false;
+
+        if (!isRecentLx) {
+          if (!includeOver90 && o.orderDate) {
+            const age = Math.round((todayMs - new Date(o.orderDate + 'T00:00:00Z').getTime()) / 86400000);
+            if (age > 90) return false;
+          }
+          if (hideTail && o.qty > 0 && o.wait <= 10 && (o.arrived / o.qty) >= 0.9) return false;
+          if (onlyTodayUpdated && !(o.updatedAt && o.updatedAt.slice(0, 10) === today)) return false;
+        }
         return true;
       });
 
       if (!filtered.length) {
         return sendJson(res, 400, {
           ok: false,
-          detail: onlyTodayUpdated
-            ? '今天还没有标记为「已发国内仓」或「已到货」的订单'
-            : '当前没有状态为「已发国内仓」或「已到货」的订单可推送',
+          detail: hasSelectedKeys
+            ? '请先至少勾选 1 笔要推送的采购单'
+            : (onlyTodayUpdated
+              ? '今天还没有标记为「已发国内仓」或「已到货」的订单'
+              : '当前没有状态为「已发国内仓」「已到货」或「近2天领星已到货」的订单可推送'),
         });
       }
 
       const r = await sendStatusSummaryCard({
         orders: filtered,
         actor: session.name,
-        onlyTodayUpdated,
+        onlyTodayUpdated: !hasSelectedKeys && onlyTodayUpdated,
         baseDate: today,
       });
       return sendJson(res, r.ok ? 200 : 400, { ...r, pushedCount: filtered.length });

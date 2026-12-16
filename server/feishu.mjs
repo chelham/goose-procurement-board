@@ -53,48 +53,62 @@ function nowCnTime() {
   return new Date().toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
 }
 
-// ONLY push orders that have reached 已到货 or 已发国内仓 (zero noise from earlier factory stages!)
-const SUMMARY_STAGE_ORDER = [
-  { id: 'arrived',    title: '✅ 已到货',     maxLines: 30 },
-  { id: 'shipped_cn', title: '🛣️ 已发国内仓', maxLines: 30 },
+// ONLY push orders that are Recent Lingxing Arrived (2d), Arrived, or Shipped-to-CN (zero noise from earlier factory stages!)
+const SUMMARY_GROUPS = [
+  { id: 'lx_arrived_recent', title: '📦 近2天领星已到货', maxLines: 40 },
+  { id: 'arrived',           title: '✅ 已到货（采购/飞书）', maxLines: 30 },
+  { id: 'shipped_cn',        title: '🛣️ 已发国内仓', maxLines: 30 },
 ];
+
+function classifyPushGroup(o) {
+  if (o.recentLxArrived) return 'lx_arrived_recent';
+  if (o.stage === 'arrived') return 'arrived';
+  if (o.stage === 'shipped_cn') return 'shipped_cn';
+  return '';
+}
+
+function pushOrderQty(o) {
+  if (o.recentLxArrived) return Number(o.arrived || 0);
+  if (o.stage === 'arrived' && Number(o.wait || 0) === 0) return Number(o.arrived || o.qty || 0);
+  return Number(o.wait || 0);
+}
 
 // STRICTLY ZERO PRICE / COST / AMOUNT FIELDS IN ALL FEISHU MESSAGES
 export async function sendStatusSummaryCard({ orders = [], actor = '采购员', onlyTodayUpdated = false, baseDate = '' }) {
-  const today = baseDate || new Date().toISOString().slice(0, 10);
-  const eligible = (orders || []).filter((o) => o.stage === 'arrived' || o.stage === 'shipped_cn');
+  const today = baseDate || new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const eligible = (orders || []).filter((o) => Boolean(classifyPushGroup(o)));
   const totalCount = eligible.length;
-  const totalWait = eligible.reduce((s, o) => s + Number(o.wait || 0), 0);
+  const totalPieces = eligible.reduce((s, o) => s + pushOrderQty(o), 0);
 
   if (totalCount === 0) {
-    return { ok: false, detail: '当前没有状态为「已发国内仓」或「已到货」的订单可推送' };
+    return { ok: false, detail: '当前没有勾选可推送的订单（已发国内仓 / 已到货 / 近2天领星已到货）' };
   }
 
-  const byStage = new Map();
-  for (const st of SUMMARY_STAGE_ORDER) byStage.set(st.id, []);
+  const byGroup = new Map();
+  for (const g of SUMMARY_GROUPS) byGroup.set(g.id, []);
   const overdueEta = [];
 
   for (const o of eligible) {
-    const bucket = byStage.get(o.stage);
-    if (bucket) bucket.push(o);
-    if (o.eta && o.eta < today && o.stage !== 'arrived') {
+    const gid = classifyPushGroup(o);
+    if (gid && byGroup.has(gid)) byGroup.get(gid).push(o);
+    if (o.eta && o.eta < today && gid === 'shipped_cn') {
       overdueEta.push(o);
     }
   }
 
-  const overviewBadges = SUMMARY_STAGE_ORDER
-    .map((st) => {
-      const list = byStage.get(st.id) || [];
+  const overviewBadges = SUMMARY_GROUPS
+    .map((g) => {
+      const list = byGroup.get(g.id) || [];
       if (!list.length) return null;
-      const qty = list.reduce((s, o) => s + Number(o.wait || 0), 0);
-      return `${st.title}：**${list.length}单** (${qty.toLocaleString('en-US')}件)`;
+      const qty = list.reduce((s, o) => s + pushOrderQty(o), 0);
+      return `${g.title}：**${list.length}单** (${qty.toLocaleString('en-US')}件)`;
     })
     .filter(Boolean);
 
   const elements = [
     {
       tag: 'markdown',
-      content: `**本次汇总：${totalCount} 单 · 涉及 ${totalWait.toLocaleString('en-US')} 件**（由 **${actor}** 推送${onlyTodayUpdated ? ' · 仅含今日更新' : ''}）\n${overviewBadges.join(' ｜ ')}`,
+      content: `**本次汇总：${totalCount} 单 · 涉及 ${totalPieces.toLocaleString('en-US')} 件**（由 **${actor}** 推送${onlyTodayUpdated ? ' · 仅含今日更新' : ''}）\n${overviewBadges.join(' ｜ ')}`,
     },
   ];
 
@@ -110,24 +124,29 @@ export async function sendStatusSummaryCard({ orders = [], actor = '采购员', 
     });
   }
 
-  for (const st of SUMMARY_STAGE_ORDER) {
-    const list = byStage.get(st.id) || [];
+  for (const g of SUMMARY_GROUPS) {
+    const list = byGroup.get(g.id) || [];
     if (!list.length) continue;
-    const stQty = list.reduce((s, o) => s + Number(o.wait || 0), 0);
-    const lines = list.slice(0, st.maxLines).map((o) => {
+    const stQty = list.reduce((s, o) => s + pushOrderQty(o), 0);
+    const lines = list.slice(0, g.maxLines).map((o) => {
       const od = o.orderDate ? o.orderDate.slice(5) : '-';
-      const eta = o.eta ? `｜预计 **${o.eta.slice(5)}**` : '';
       const owner = o.principal && o.principal !== '未分配' ? `｜运营:${o.principal}` : '';
+      if (g.id === 'lx_arrived_recent') {
+        const arrT = (o.lxArrivedTimeFull || o.lxArrivedAt || o.arrivedAt || '').slice(5);
+        const remTxt = Number(o.wait || 0) === 0 ? '**已全到 ✅**' : `余待到 **${o.wait}** 件`;
+        return `• **${o.code}** \`${o.sku}\`（\`${o.sn}\` · ${od}下单）｜实到 **${o.arrived}**/${o.qty}件（${remTxt}）${arrT ? `｜入库 **${arrT}**` : ''}${owner}`;
+      }
+      const eta = o.eta ? `｜预计 **${o.eta.slice(5)}**` : '';
       const note = o.note ? `｜${o.note}` : '';
       return `• **${o.code}** \`${o.sku}\`（\`${o.sn}\` · ${od}下单）｜**${o.wait}**/${o.qty}件${eta}${owner}${note}`;
     });
-    if (list.length > st.maxLines) {
-      lines.push(`… 其余 **${list.length - st.maxLines}** 单请打开内网采购看板查看`);
+    if (list.length > g.maxLines) {
+      lines.push(`… 其余 **${list.length - g.maxLines}** 单请打开内网采购看板查看`);
     }
     elements.push({ tag: 'hr' });
     elements.push({
       tag: 'markdown',
-      content: `**${st.title}（${list.length} 单 · ${stQty.toLocaleString('en-US')} 件）**\n${lines.join('\n')}`,
+      content: `**${g.title}（${list.length} 单 · ${stQty.toLocaleString('en-US')} 件）**\n${lines.join('\n')}`,
     });
   }
 
@@ -139,7 +158,7 @@ export async function sendStatusSummaryCard({ orders = [], actor = '采购员', 
     ],
   });
 
-  const arrivedCnt = (byStage.get('arrived') || []).length;
+  const arrivedCnt = (byGroup.get('lx_arrived_recent') || []).length + (byGroup.get('arrived') || []).length;
   const card = {
     msg_type: 'interactive',
     card: {
@@ -148,7 +167,7 @@ export async function sendStatusSummaryCard({ orders = [], actor = '采购员', 
         template: arrivedCnt > 0 ? 'green' : 'blue',
         title: {
           tag: 'plain_text',
-          content: `📦 采购发货/到货汇总（已发国内仓 & 已到货共 ${totalCount} 单 · ${totalWait.toLocaleString('en-US')} 件）`,
+          content: `📦 采购发货/到货汇总（共 ${totalCount} 单 · ${totalPieces.toLocaleString('en-US')} 件）`,
         },
       },
       elements,
@@ -157,7 +176,7 @@ export async function sendStatusSummaryCard({ orders = [], actor = '采购员', 
 
   return postToFeishu(card, {
     type: 'status_summary',
-    title: `${actor} 推已发/已到 ${totalCount}单 (${totalWait}件)`,
+    title: `${actor} 推已发/已到 ${totalCount}单 (${totalPieces}件)`,
   });
 }
 
