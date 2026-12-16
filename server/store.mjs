@@ -93,9 +93,16 @@ export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, note, actor }) {
     const cachedOrder = (db.cache?.orders || []).find((o) => o.key === key);
     next.lastArrivedAck = Number(cachedOrder?.arrived || 0);
   }
-  if (eta !== undefined && eta !== (prev.eta || '')) {
-    changes.push(`预计到货: ${prev.eta || '未设'} -> ${eta || '清空'}`);
-    next.eta = String(eta || '').slice(0, 10);
+  if (eta !== undefined) {
+    const cleanEta = String(eta || '').slice(0, 10);
+    if (cleanEta !== (prev.eta || '') || (cleanEta === '' && prev.eta === undefined)) {
+      if (cleanEta !== (prev.eta || '')) {
+        changes.push(`预计到货: ${prev.eta || '未设'} -> ${cleanEta || '清空'}`);
+      } else {
+        changes.push(`预计到货: 清空`);
+      }
+      next.eta = cleanEta;
+    }
   }
   if (arrivedAt !== undefined && arrivedAt !== (prev.arrivedAt || '')) {
     const cleanArr = String(arrivedAt || '').slice(0, 10);

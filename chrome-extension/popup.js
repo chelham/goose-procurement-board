@@ -38,11 +38,15 @@ function saveSettings() {
   return { boardUrl, passcode, autoPush };
 }
 
+function looksLikeDateCell(s) {
+  return /^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/.test(String(s || '').trim());
+}
+
 function parseTsvText(raw) {
-  const lines = String(raw || '').split(/\r?\n/).map((l) => l.trimEnd()).filter(Boolean);
-  if (lines.length < 2) return [];
-  const headers = lines[0].split('\t').map((h) => h.trim());
-  const colIdx = (re) => headers.findIndex((h) => re.test(h.replace(/\s+/g, '')));
+  const lines = String(raw || '').split(/\r?\n/).map((l) => l.replace(/\r$/, '')).filter((l) => l.trim().length > 0);
+  if (!lines.length) return [];
+  const firstCols = lines[0].split('\t').map((h) => h.trim());
+  const colIdx = (re) => firstCols.findIndex((h) => re.test(h.replace(/\s+/g, '')));
 
   const iSn = colIdx(/^(po号|po单号|采购单号|po)$/i);
   const iSku = colIdx(/^(spu|sku|商品编码|款号)$/i);
@@ -53,31 +57,62 @@ function parseTsvText(raw) {
   const iEta = colIdx(/^(计划到货日期|计划到货时间|预计到货日期|预计到货时间|eta)$/i);
   const iRemark = colIdx(/^(备注|物流单号|跟进备注)$/i);
 
-  // If user copied data rows without header, try auto-detecting PO column from first row
+  // Feishu Ctrl+A -> Ctrl+C copies rows WITHOUT header in fixed column layout:
+  // [0:订单编号, 1:供应商, 2:PO号, 3:SPU, 4:图片, 5:采购数量, 6:下单时间, 7:生产进度, 8:预计发货时间, 9:实际发货日期, 10:发货数量, 11:计划到货日期, ...]
   const hasHeader = iSn >= 0;
   const startRow = hasHeader ? 1 : 0;
   const rows = [];
 
   for (let r = startRow; r < lines.length; r++) {
     const cols = lines[r].split('\t').map((c) => c.trim());
-    let sn = hasHeader ? (cols[iSn] || '') : '';
-    let sku = hasHeader && iSku >= 0 ? (cols[iSku] || '') : '';
-    if (!hasHeader) {
-      sn = cols.find((c) => /^PO\d{6,}/i.test(c)) || '';
-      sku = cols.find((c) => /^(HM|IG)\d{4,}/i.test(c)) || '';
+    if (hasHeader) {
+      const sn = cols[iSn] || '';
+      const sku = iSku >= 0 ? (cols[iSku] || '') : '';
+      if (!sn || !/^PO/i.test(sn)) continue;
+      const shipQtyNum = iQty >= 0 ? Number(String(cols[iQty] || '').replace(/[^\d.-]/g, '')) : 0;
+      rows.push({
+        sn,
+        sku,
+        stageText: iStage >= 0 ? (cols[iStage] || '') : '',
+        planShipDate: iPlanShip >= 0 ? (cols[iPlanShip] || '') : '',
+        actualShipDate: iActShip >= 0 ? (cols[iActShip] || '') : '',
+        shipQty: Number.isFinite(shipQtyNum) && shipQtyNum > 0 ? Math.round(shipQtyNum) : 0,
+        eta: iEta >= 0 ? (cols[iEta] || '') : '',
+        hasEtaCol: iEta >= 0,
+        remark: iRemark >= 0 ? (cols[iRemark] || '') : '',
+      });
+    } else {
+      const poIdx = cols.findIndex((c) => /^PO\d{6,}/i.test(c));
+      if (poIdx < 0) continue;
+      const sn = cols[poIdx];
+      const skuCandidate = cols[poIdx + 1] || '';
+      const sku = /^(HM|IG)\d{4,}/i.test(skuCandidate)
+        ? skuCandidate
+        : (cols.find((c) => /^(HM|IG)\d{4,}/i.test(c)) || '');
+
+      // Standard Feishu 采购订单表 offsets relative to PO号 (poIdx):
+      // +1: SPU, +2: 图片, +3: 采购数量, +4: 下单时间, +5: 生产进度, +6: 预计发货时间, +7: 实际发货日期, +8: 发货数量, +9: 计划到货日期
+      const isStandardLayout = cols.length >= poIdx + 10;
+      const stageCell = isStandardLayout
+        ? (cols[poIdx + 5] || '')
+        : (cols.find((c) => /(生产中|已经发货|已经签收|订单完结|排单|待发货|已到货)/.test(c)) || '');
+      const planShipCell = isStandardLayout && looksLikeDateCell(cols[poIdx + 6]) ? cols[poIdx + 6] : '';
+      const actShipCell = isStandardLayout && looksLikeDateCell(cols[poIdx + 7]) ? cols[poIdx + 7] : '';
+      const rawShipQty = isStandardLayout ? Number(String(cols[poIdx + 8] || '').replace(/[^\d.-]/g, '')) : 0;
+      const etaCell = isStandardLayout && looksLikeDateCell(cols[poIdx + 9]) ? cols[poIdx + 9] : '';
+
+      rows.push({
+        sn,
+        sku,
+        stageText: stageCell,
+        planShipDate: planShipCell,
+        actualShipDate: actShipCell,
+        shipQty: Number.isFinite(rawShipQty) && rawShipQty > 0 ? Math.round(rawShipQty) : 0,
+        eta: etaCell,
+        hasEtaCol: isStandardLayout,
+        remark: '',
+      });
     }
-    if (!sn || !/^PO/i.test(sn)) continue;
-    const shipQtyNum = hasHeader && iQty >= 0 ? Number(String(cols[iQty] || '').replace(/[^\d.-]/g, '')) : 0;
-    rows.push({
-      sn,
-      sku,
-      stageText: hasHeader && iStage >= 0 ? (cols[iStage] || '') : (cols.find((c) => /(生产中|已经发货|已经签收|订单完结|排单|待发货|已到货)/.test(c)) || ''),
-      planShipDate: hasHeader && iPlanShip >= 0 ? (cols[iPlanShip] || '') : '',
-      actualShipDate: hasHeader && iActShip >= 0 ? (cols[iActShip] || '') : '',
-      shipQty: Number.isFinite(shipQtyNum) && shipQtyNum > 0 ? Math.round(shipQtyNum) : 0,
-      eta: hasHeader && iEta >= 0 ? (cols[iEta] || '') : '',
-      remark: hasHeader && iRemark >= 0 ? (cols[iRemark] || '') : '',
-    });
   }
   return rows;
 }

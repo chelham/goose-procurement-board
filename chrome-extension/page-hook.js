@@ -185,11 +185,12 @@
 
     // 1. Decode fieldId-keyed records using fieldsById
     const hasSnField = Object.values(state.fieldsById).some(function (f) { return f.role === 'sn'; });
+    const hasEtaField = Object.values(state.fieldsById).some(function (f) { return f.role === 'eta'; });
     if (hasSnField) {
       for (const recId of Object.keys(state.recordsById)) {
         const rf = state.recordsById[recId];
         if (!rf || typeof rf !== 'object') continue;
-        const row = { sn: '', sku: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', remark: '' };
+        const row = { sn: '', sku: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', hasEtaCol: hasEtaField, remark: '' };
         for (const fldId of Object.keys(rf)) {
           const meta = state.fieldsById[fldId];
           if (!meta || !meta.role) continue;
@@ -218,7 +219,8 @@
     for (const recId of Object.keys(state.namedRecordsByKey)) {
       const rf = state.namedRecordsByKey[recId];
       if (!rf || typeof rf !== 'object') continue;
-      const row = { sn: '', sku: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', remark: '' };
+      const hasNamedEta = Object.keys(rf).some(function (c) { return classifyFieldRole(c) === 'eta'; });
+      const row = { sn: '', sku: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', hasEtaCol: hasNamedEta, remark: '' };
       for (const colName of Object.keys(rf)) {
         const role = classifyFieldRole(colName);
         if (!role) continue;

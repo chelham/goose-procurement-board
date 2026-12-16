@@ -212,7 +212,20 @@ export class ProcurementSyncService {
           if (!list || !list.length) break;
           for (const po of list) {
             if (!po || !po.order_sn || Number(po.status) === -1) continue;
-            if (!bySn.has(po.order_sn)) bySn.set(po.order_sn, po);
+            const items = Array.isArray(po.item_list) ? po.item_list : [];
+            if (!bySn.has(po.order_sn)) {
+              bySn.set(po.order_sn, { ...po, item_list: [...items] });
+            } else {
+              const existingPo = bySn.get(po.order_sn);
+              const seenSkus = new Set(existingPo.item_list.map((it) => String(it?.sku || '').trim().toUpperCase()));
+              for (const it of items) {
+                const su = String(it?.sku || '').trim().toUpperCase();
+                if (su && !seenSkus.has(su)) {
+                  seenSkus.add(su);
+                  existingPo.item_list.push(it);
+                }
+              }
+            }
           }
           if (list.length < 200) break;
         }

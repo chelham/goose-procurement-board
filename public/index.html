@@ -520,19 +520,23 @@
           + '</select>' + (o.stage !== 'arrived' && o.stage !== 'closed' ? ('<button class="btn btn-sm btn-soft" style="padding:3px 7px;font-size:11px" onclick="advanceStage(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',\'' + jsq(o.stage) + '\')">推进 →</button>') : '') + '</div>' + closeBadge)
         : ('<span class="tag ' + (isFullArr ? 'tag-ok' : o.st.tag) + '" style="font-size:12px;padding:4px 9px">' + o.st.label + '</span>' + closeBadge);
 
+      const feishuShipHint = o.note
+        ? ('<div class="sub" style="font-size:10.5px;margin-top:3px;color:var(--ink2)">' + esc(o.note.replace(/^\[飞书\]\s*/, '🚚 ')) + '</div>')
+        : '';
+
       let etaCell = '';
       if (isClosed) {
         etaCell = editable
           ? ('<div class="row-w" style="gap:4px;flex-wrap:nowrap" title="' + esc(arrTooltip || '可手动修正大批货实际入库日期并自动保存') + '"><span class="sub" style="font-size:11px">入库</span><input type="date" class="ctl tnum" style="padding:3px 6px" value="' + esc(o.arrivedAt || '') + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{arrivedAt:this.value})" /></div>'
-            + (leadDays != null || o.arrivedAtSource ? ('<div class="row-w" style="gap:5px;margin-top:4px">' + (leadDays != null ? ('<span class="tag tag-ok" style="font-size:10.5px">交期 ' + leadDays + ' 天</span>') : '') + (o.arrivedAtSource ? ('<span class="sub" style="font-size:10.5px">' + esc(o.arrivedAtSource) + '</span>') : '') + '</div>') : '<div class="sub" style="margin-top:3px;font-size:11px">点日期可手动补录</div>'))
+            + (leadDays != null || o.arrivedAtSource ? ('<div class="row-w" style="gap:5px;margin-top:4px">' + (leadDays != null ? ('<span class="tag tag-ok" style="font-size:10.5px">交期 ' + leadDays + ' 天</span>') : '') + (o.arrivedAtSource ? ('<span class="sub" style="font-size:10.5px">' + esc(o.arrivedAtSource) + '</span>') : '') + '</div>') : '<div class="sub" style="margin-top:3px;font-size:11px">点日期可手动补录</div>') + feishuShipHint)
           : ('<div class="b tnum tok" title="' + esc(arrTooltip) + '">' + esc(o.arrivedAt ? ('📦 ' + o.arrivedAt) : '—') + '</div>'
-            + (leadDays != null || o.arrivedAtSource ? ('<div class="row-w" style="gap:5px;margin-top:3px">' + (leadDays != null ? ('<span class="tag tag-ok" style="font-size:10.5px">交期 ' + leadDays + ' 天</span>') : '') + (o.arrivedAtSource ? ('<span class="sub" style="font-size:10.5px">' + esc(o.arrivedAtSource) + '</span>') : '') + '</div>') : ''));
+            + (leadDays != null || o.arrivedAtSource ? ('<div class="row-w" style="gap:5px;margin-top:3px">' + (leadDays != null ? ('<span class="tag tag-ok" style="font-size:10.5px">交期 ' + leadDays + ' 天</span>') : '') + (o.arrivedAtSource ? ('<span class="sub" style="font-size:10.5px">' + esc(o.arrivedAtSource) + '</span>') : '') + '</div>') : '') + feishuShipHint);
       } else {
         etaCell = editable
           ? ('<div class="row-w" style="gap:4px;flex-wrap:nowrap"><input type="date" class="ctl tnum" style="padding:3px 6px" value="' + esc(o.eta) + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{eta:this.value})" />'
             + '<button class="btn btn-sm btn-ghost" style="padding:2px 5px;font-size:11px" onclick="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{eta:\'' + addDaysYMD(7) + '\'})">+7</button>'
-            + '<button class="btn btn-sm btn-ghost" style="padding:2px 5px;font-size:11px" onclick="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{eta:\'' + addDaysYMD(15) + '\'})">+15</button></div><div style="margin-top:4px">' + etaTag + '</div>' + (o.arrived > 0 ? arrBadgeHtml : ''))
-          : ('<div class="b tnum">' + esc(o.eta || '待排期') + '</div><div style="margin-top:3px">' + etaTag + '</div>' + (o.arrived > 0 ? arrBadgeHtml : ''));
+            + '<button class="btn btn-sm btn-ghost" style="padding:2px 5px;font-size:11px" onclick="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{eta:\'' + addDaysYMD(15) + '\'})">+15</button></div><div style="margin-top:4px">' + etaTag + '</div>' + (o.arrived > 0 ? arrBadgeHtml : '') + feishuShipHint)
+          : ('<div class="b tnum">' + esc(o.eta || '待排期') + '</div><div style="margin-top:3px">' + etaTag + '</div>' + (o.arrived > 0 ? arrBadgeHtml : '') + feishuShipHint);
       }
 
       // Last updated line shown directly beneath PO号!

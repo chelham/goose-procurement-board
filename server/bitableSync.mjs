@@ -176,16 +176,32 @@ export function applyBitableRecords({ records = [], actor = '飞书多维表格�
         }
       }
 
-      if (eta && eta !== (tr.eta || o.erpEta || '')) {
-        patch.eta = eta;
-        diffs.push(`ETA:${tr.eta || o.erpEta || '未设'}->${eta}`);
+      const hasEtaCol = ('hasEtaCol' in raw)
+        ? Boolean(raw.hasEtaCol)
+        : Boolean('eta' in raw || 'planArriveDate' in raw || '计划到货日期' in raw);
+      const curEta = (tr.eta !== undefined && tr.eta !== null) ? tr.eta : (o.erpEta || '');
+      if (eta) {
+        if (eta !== curEta) {
+          patch.eta = eta;
+          diffs.push(`ETA:${curEta || '未设'}->${eta}`);
+        }
+      } else if (hasEtaCol && curEta) {
+        // Feishu explicitly has blank 计划到货日期 -> clear stale manual or ERP ETA so board matches Feishu!
+        patch.eta = '';
+        diffs.push(`ETA:${curEta}->清空`);
       }
 
       if (feishuSummary) {
         const mergedNote = mergeFeishuNote(tr.note || '', feishuSummary);
         if (mergedNote !== (tr.note || '')) {
           patch.note = mergedNote;
-          diffs.push('备注同步');
+          diffs.push('发货信息同步');
+        }
+      } else if (hasEtaCol && tr.note && /\[飞书\]/.test(tr.note)) {
+        const cleanedNote = mergeFeishuNote(tr.note, '').replace(/\s*\|\s*\[飞书\][^|]*$/g, '').replace(/^\[飞书\][^|]*(\s*\|\s*)?/g, '').trim();
+        if (cleanedNote !== tr.note) {
+          patch.note = cleanedNote;
+          diffs.push('清空旧飞书发货信息');
         }
       }
 
