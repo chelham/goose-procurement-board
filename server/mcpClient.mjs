@@ -1,7 +1,8 @@
 // Strict read-only Lingxing OpenMCP client for Procurement Logistics Board
-// ONLY 4 strictly read-only endpoints are allowlisted; ZERO write/mutation tools allowed.
+// ONLY 5 strictly read-only endpoints are allowlisted; ZERO write/mutation tools allowed.
 const READ_ONLY_TOOL_ALLOWLIST = new Set([
   'purchase_order_page_list',
+  'purchase_order_detail',
   'products_list',
   'erp_listing',
   'amazon_sc_seller_list',

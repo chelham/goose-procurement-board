@@ -223,6 +223,8 @@ export class ProcurementSyncService {
       for (const po of bySn.values()) {
         const sn = String(po.order_sn || '').trim();
         const orderDate = String(po.order_time || po.create_time || '').slice(0, 10);
+        const purchaseSignTime = String(po.purchase_sign_time || '').trim();
+        const finishTime = String(po.finish_time || '').trim();
         const status = Number(po.status ?? 0);
         const statusText = String(po.status_text || (status === 2 ? '待到货' : status === 9 ? '已完成' : '采购中'));
         const buyer = String(po.opt_realname || po.create_realname || '').trim();
@@ -259,6 +261,8 @@ export class ProcurementSyncService {
             seasonName: season.name,
             principal,
             orderDate,
+            purchaseSignTime,
+            finishTime,
             status,
             statusText,
             qty,
@@ -273,7 +277,7 @@ export class ProcurementSyncService {
         }
       }
 
-      // Detect real ERP arrival deltas -> auto-push to Feishu AND auto-update stage to 'arrived'!
+      // 1. Detect real ERP arrival deltas -> record batch history (for true bulk-cargo arrival date) + Feishu push!
       const STAGE_ZH = {
         ordered: '已下单',
         scheduling: '排单中',
@@ -284,10 +288,15 @@ export class ProcurementSyncService {
         arrived: '已到货',
         closed: '已结单',
       };
+      const nowIso = new Date().toISOString();
+      const nowYmd = nowIso.slice(0, 10);
       const snap = db.arrivalSnapshot;
       const newlyArrived = [];
       const deltaByKey = new Map();
       const nextByKey = { ...(snap.byKey || {}) };
+
+      if (!db.arrivalHistory || typeof db.arrivalHistory !== 'object') db.arrivalHistory = {};
+      if (!db.cache.poReceiveBySn || typeof db.cache.poReceiveBySn !== 'object') db.cache.poReceiveBySn = {};
 
       for (const o of flat) {
         const prev = snap.byKey[o.key];
@@ -295,47 +304,125 @@ export class ProcurementSyncService {
           const delta = o.arrived - prev;
           newlyArrived.push({ ...o, delta });
           deltaByKey.set(o.key, delta);
+          const hist = Array.isArray(db.arrivalHistory[o.key]) ? db.arrivalHistory[o.key] : [];
+          hist.push({ time: nowIso, date: nowYmd, delta, totalArrived: o.arrived });
+          if (hist.length > 30) hist.splice(0, hist.length - 30);
+          db.arrivalHistory[o.key] = hist;
         }
         nextByKey[o.key] = o.arrived;
       }
 
-      // Auto-update panel stage to 'arrived' whenever Lingxing records inbound arrival and current stage is not 'arrived'/'closed'
-      const nowIso = new Date().toISOString();
-      let autoStageUpdated = 0;
+      // 2. Lazily fetch Lingxing purchase_order_detail.receive[] for arrived POs missing sign/finish timestamps
+      //    (cached permanently in db.cache.poReceiveBySn so historical POs are only fetched once!)
+      const needDetailSns = [];
+      const seenNeed = new Set();
       for (const o of flat) {
         if (Number(o.arrived || 0) <= 0) continue;
+        if (seenNeed.has(o.sn)) continue;
+        const cachedRec = db.cache.poReceiveBySn[o.sn];
+        const hasNewInbound = deltaByKey.has(o.key);
+        const missingErpTs = !o.purchaseSignTime && !o.finishTime;
+        if (hasNewInbound || (missingErpTs && !Array.isArray(cachedRec))) {
+          seenNeed.add(o.sn);
+          needDetailSns.push(o.sn);
+        }
+      }
+      for (const sn of needDetailSns.slice(0, 25)) {
+        try {
+          await wait(160);
+          const detail = await this.client.action('purchase_order_detail', { order_sn: sn });
+          const rec = Array.isArray(detail?.receive)
+            ? detail.receive.map((t) => String(t || '').trim()).filter(Boolean).sort()
+            : [];
+          db.cache.poReceiveBySn[sn] = rec;
+        } catch (err) {
+          console.warn(`[syncPO:detail] ${sn} skipped:`, err.message);
+        }
+      }
+
+      // 3. Resolve & permanently save bulk-cargo inbound arrival time + auto-promote stages!
+      let autoStageUpdated = 0;
+      for (const o of flat) {
+        const arrived = Number(o.arrived || 0);
+        const waitQty = Number(o.wait || 0);
+        if (arrived <= 0) continue;
+
         const tr = db.poTrack[o.key] || null;
         const curStage = (tr && tr.stage) ? tr.stage : '';
-        if (curStage === 'arrived' || curStage === 'closed') continue;
+        const batches = Array.isArray(db.arrivalHistory[o.key]) ? db.arrivalHistory[o.key] : [];
+        const receiveTimes = Array.isArray(db.cache.poReceiveBySn[o.sn]) ? db.cache.poReceiveBySn[o.sn] : [];
+        const bulkInfo = this.resolveBulkArrivalInfo(o, tr, batches, receiveTimes);
 
-        const isAutoClosedLowWait = Number(o.wait || 0) > 0 && Number(o.wait || 0) < 5 && Number(o.arrived || 0) > 0;
-        if (!curStage && isAutoClosedLowWait) continue;
+        // Permanently persist bulk-cargo arrival timestamp into db.poTrack (never overwrites manual edit!)
+        let trackDirty = false;
+        const nextTr = { ...(tr || {}) };
+        if (!nextTr.arrivedAtManual && bulkInfo.arrivedAt) {
+          const bulkChanged = bulkInfo.arrivedAt !== (nextTr.arrivedAt || '')
+            || (bulkInfo.arrivedTimeFull && bulkInfo.arrivedTimeFull !== (nextTr.arrivedTimeFull || ''));
+          if (bulkChanged) {
+            nextTr.arrivedAt = bulkInfo.arrivedAt;
+            nextTr.arrivedTimeFull = bulkInfo.arrivedTimeFull;
+            nextTr.arrivedAtSource = bulkInfo.arrivedAtSource;
+            trackDirty = true;
+          }
+        }
 
+        // Auto-promote stage:
+        // - wait === 0 (fully arrived): move into 'closed' (已结单 · 全部已到货) so ALL arrived orders live in 已结单!
+        // - wait >= 5 (partial arrival): auto-update non-arrived/non-closed stage to 'arrived' (✅ 已到货)!
         const delta = deltaByKey.get(o.key) || 0;
         const hasNewInbound = delta > 0;
-        const hasUnackedArrival = Number(o.arrived || 0) > Number(tr?.lastArrivedAck ?? 0);
+        const hasUnackedArrival = arrived > Number(tr?.lastArrivedAck ?? 0);
 
-        if (hasNewInbound || (curStage && hasUnackedArrival)) {
-          db.poTrack[o.key] = {
-            ...(tr || {}),
-            stage: 'arrived',
-            lastArrivedAck: Number(o.arrived || 0),
-            updatedBy: '领星入库自动更新',
-            updatedAt: nowIso,
-          };
-          const prevLabel = STAGE_ZH[curStage] || '已下单';
-          const detail = delta > 0
-            ? `领星新入库 +${delta} 件，累计已到 ${o.arrived}/${o.qty} 件`
-            : `领星已入库 ${o.arrived}/${o.qty} 件`;
-          db.auditLog.unshift({
-            time: nowIso,
-            actor: '领星入库自动更新',
-            key: o.key,
-            sn: o.sn,
-            sku: o.sku,
-            changes: `状态: ${prevLabel} -> 已到货（${detail}）`,
-          });
-          autoStageUpdated++;
+        if (waitQty === 0) {
+          if (curStage !== 'closed') {
+            nextTr.stage = 'closed';
+            nextTr.lastArrivedAck = arrived;
+            nextTr.updatedBy = '领星入库自动归档';
+            nextTr.updatedAt = nowIso;
+            trackDirty = true;
+            if (curStage || hasNewInbound) {
+              const prevLabel = STAGE_ZH[curStage] || '已下单';
+              const detail = delta > 0
+                ? `领星新入库 +${delta} 件，全部到货 ${arrived}/${o.qty} 件`
+                : `领星全部入库 ${arrived}/${o.qty} 件`;
+              db.auditLog.unshift({
+                time: nowIso,
+                actor: '领星入库自动归档',
+                key: o.key,
+                sn: o.sn,
+                sku: o.sku,
+                changes: `状态: ${prevLabel} -> 已结单·全部已到货（${detail}${nextTr.arrivedAt ? ` · 入库 ${nextTr.arrivedAt}` : ''}）`,
+              });
+              autoStageUpdated++;
+            }
+          }
+        } else if (curStage !== 'arrived' && curStage !== 'closed') {
+          const isAutoClosedLowWait = waitQty > 0 && waitQty < 5 && arrived > 0;
+          if (!(!curStage && isAutoClosedLowWait) && (hasNewInbound || (curStage && hasUnackedArrival))) {
+            nextTr.stage = 'arrived';
+            nextTr.lastArrivedAck = arrived;
+            nextTr.updatedBy = '领星入库自动更新';
+            nextTr.updatedAt = nowIso;
+            trackDirty = true;
+            const prevLabel = STAGE_ZH[curStage] || '已下单';
+            const detail = delta > 0
+              ? `领星新入库 +${delta} 件，累计已到 ${arrived}/${o.qty} 件`
+              : `领星已入库 ${arrived}/${o.qty} 件`;
+            db.auditLog.unshift({
+              time: nowIso,
+              actor: '领星入库自动更新',
+              key: o.key,
+              sn: o.sn,
+              sku: o.sku,
+              changes: `状态: ${prevLabel} -> 已到货（${detail}${nextTr.arrivedAt ? ` · 入库 ${nextTr.arrivedAt}` : ''}）`,
+            });
+            autoStageUpdated++;
+          }
+        }
+
+        if (trackDirty) {
+          db.poTrack[o.key] = nextTr;
         }
       }
       if (db.auditLog.length > 300) db.auditLog.length = 300;
@@ -364,16 +451,94 @@ export class ProcurementSyncService {
     return run;
   }
 
+  resolveBulkArrivalInfo(o, tr, batches = [], receiveTimes = []) {
+    if (tr && tr.arrivedAtManual && tr.arrivedAt) {
+      return {
+        arrivedAt: tr.arrivedAt,
+        arrivedTimeFull: tr.arrivedTimeFull || tr.arrivedAt,
+        arrivedAtSource: '手动标注',
+      };
+    }
+    const arrived = Number(o.arrived || 0);
+    const qty = Number(o.qty || 0);
+
+    // Priority 1: Live-captured batch history -> pick the LARGEST bulk cargo batch (ignore tiny 1~4 pc sample/tail!)
+    if (Array.isArray(batches) && batches.length > 0) {
+      const bulkThreshold = Math.max(5, Math.round(qty * 0.3));
+      const bulkBatches = batches.filter((b) => Number(b.delta || 0) >= bulkThreshold);
+      const pool = bulkBatches.length > 0 ? bulkBatches : batches;
+      let best = pool[0];
+      for (const b of pool) {
+        if (Number(b.delta || 0) > Number(best.delta || 0)) best = b;
+      }
+      if (best && (best.date || best.time)) {
+        const ymd = String(best.date || best.time).slice(0, 10);
+        const full = best.time ? String(best.time).replace('T', ' ').slice(0, 16) : ymd;
+        return {
+          arrivedAt: ymd,
+          arrivedTimeFull: full,
+          arrivedAtSource: `领星大批货入库 (+${best.delta}件)`,
+        };
+      }
+    }
+
+    // Priority 2: Previously saved permanent arrivedAt in poTrack (never lose recorded date!)
+    if (tr && tr.arrivedAt) {
+      return {
+        arrivedAt: tr.arrivedAt,
+        arrivedTimeFull: tr.arrivedTimeFull || tr.arrivedAt,
+        arrivedAtSource: tr.arrivedAtSource || '已保存入库时间',
+      };
+    }
+
+    // Priority 3: Lingxing purchase_order_detail.receive[] timestamps
+    if (Array.isArray(receiveTimes) && receiveTimes.length > 0) {
+      const latest = String(receiveTimes[receiveTimes.length - 1] || '').trim();
+      if (latest) {
+        return {
+          arrivedAt: latest.slice(0, 10),
+          arrivedTimeFull: latest.slice(0, 16),
+          arrivedAtSource: receiveTimes.length > 1 ? `领星入库记录(共${receiveTimes.length}批)` : '领星入库记录',
+        };
+      }
+    }
+
+    // Priority 4: Lingxing purchase_order_page_list purchase_sign_time / finish_time
+    if (arrived > 0) {
+      const sign = String(o.purchaseSignTime || '').trim();
+      if (sign) {
+        return {
+          arrivedAt: sign.slice(0, 10),
+          arrivedTimeFull: sign.slice(0, 16),
+          arrivedAtSource: '领星签收入库',
+        };
+      }
+      const fin = String(o.finishTime || '').trim();
+      if (fin) {
+        return {
+          arrivedAt: fin.slice(0, 10),
+          arrivedTimeFull: fin.slice(0, 16),
+          arrivedAtSource: '领星完结入库',
+        };
+      }
+    }
+
+    return { arrivedAt: '', arrivedTimeFull: '', arrivedAtSource: '' };
+  }
+
   getBoardPayload(session) {
     const db = loadDb();
     const orders = (db.cache.orders || [])
       .filter((o) => {
+        // Keep ALL active pending orders AND ALL arrived / finished / closed orders!
+        // Cancelled orders (status === -1) were already excluded during sync.
         const wait = Number(o.wait || 0);
         const arrived = Number(o.arrived || 0);
         const isFinished = Number(o.status) === 9 || /完结|已完成/.test(String(o.statusText || ''));
         const tr = db.poTrack[o.key] || null;
         if (wait > 0) return true;
-        if (isFinished && arrived < 5) return true;
+        if (arrived > 0) return true;
+        if (isFinished) return true;
         if (tr && tr.stage === 'closed') return true;
         return false;
       })
@@ -382,19 +547,36 @@ export class ProcurementSyncService {
         const wait = Number(o.wait || 0);
         const arrived = Number(o.arrived || 0);
         const isFinished = Number(o.status) === 9 || /完结|已完成/.test(String(o.statusText || ''));
-        const isAutoClosedFinished = isFinished && arrived < 5;
+        const isFullArrived = wait === 0 && arrived >= 5;
+        const isAutoClosedFinished = (isFinished || wait === 0) && arrived < 5;
         const isAutoClosedLowWait = wait > 0 && wait < 5 && arrived > 0;
-        const autoClose = isAutoClosedFinished || isAutoClosedLowWait;
+        const autoClose = isFullArrived || isAutoClosedFinished || isAutoClosedLowWait;
 
-        const stage = (tr && tr.stage)
-          ? tr.stage
-          : (autoClose ? 'closed' : (arrived > 0 ? 'arrived' : 'ordered'));
-        let closeReason = '';
-        if (stage === 'closed') {
-          if (tr && tr.stage === 'closed') closeReason = '手动结单';
-          else if (isAutoClosedFinished) closeReason = '已完结·实到<5件';
-          else if (isAutoClosedLowWait) closeReason = '待到<5件·自动结单';
+        // Every fully-arrived (wait === 0) or finished order ALWAYS belongs in 🏁 已结单!
+        let stage;
+        if (isFullArrived || isAutoClosedFinished) {
+          stage = 'closed';
+        } else if (tr && tr.stage) {
+          stage = tr.stage;
+        } else if (autoClose) {
+          stage = 'closed';
+        } else {
+          stage = arrived > 0 ? 'arrived' : 'ordered';
         }
+
+        let closeReason = '';
+        let closeType = '';
+        if (stage === 'closed') {
+          if (isFullArrived) { closeReason = '全部已到货'; closeType = 'full_arrived'; }
+          else if (isAutoClosedFinished) { closeReason = '已完结·实到<5件'; closeType = 'low_arrived'; }
+          else if (isAutoClosedLowWait) { closeReason = '待到<5件·自动结单'; closeType = 'low_wait'; }
+          else { closeReason = '手动结单'; closeType = 'manual'; }
+        }
+
+        const batches = Array.isArray(db.arrivalHistory?.[o.key]) ? db.arrivalHistory[o.key] : [];
+        const receiveTimes = Array.isArray(db.cache.poReceiveBySn?.[o.sn]) ? db.cache.poReceiveBySn[o.sn] : [];
+        const bulkInfo = this.resolveBulkArrivalInfo(o, tr, batches, receiveTimes);
+
         const sea = detectSeason(o.cnName || '');
         return {
           ...o,
@@ -402,18 +584,24 @@ export class ProcurementSyncService {
           seasonName: sea.name,
           stage,
           closeReason,
+          closeType,
           isFinished,
+          arrivedAt: bulkInfo.arrivedAt,
+          arrivedTimeFull: bulkInfo.arrivedTimeFull,
+          arrivedAtSource: bulkInfo.arrivedAtSource,
+          receiveTimes,
+          arrivalBatches: batches,
           eta: (tr && tr.eta != null) ? tr.eta : (o.erpEta || ''),
           note: (tr && tr.note) || '',
           updatedBy: (tr && tr.updatedBy) || '',
           updatedAt: (tr && tr.updatedAt) || '',
-          isManual: Boolean(tr && (tr.stage || tr.eta || tr.note)),
+          isManual: Boolean(tr && (tr.stage || tr.eta || tr.note || tr.arrivedAtManual)),
         };
       })
       .sort((a, b) => (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn));
 
     return {
-      appVersion: '1.2',
+      appVersion: '1.3',
       baseDate: new Date().toISOString().slice(0, 10),
       lastSyncAt: db.cache.poFetchedAtMs ? new Date(db.cache.poFetchedAtMs).toISOString() : '',
       syncing: this.syncing,

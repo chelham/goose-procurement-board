@@ -11,6 +11,7 @@ function defaultDb() {
     poTrack: {},
     auditLog: [],
     arrivalSnapshot: { initialized: false, byKey: {} },
+    arrivalHistory: {},
     pushHistory: [],
     cache: {
       poFetchedAtMs: 0,
@@ -21,6 +22,7 @@ function defaultDb() {
       nameBySku: {},
       nameByModel: {},
       ownerByModel: {},
+      poReceiveBySn: {},
     },
   };
 }
@@ -45,8 +47,10 @@ export function loadDb() {
       state.auditLog = Array.isArray(state.auditLog) ? state.auditLog : [];
       state.arrivalSnapshot = state.arrivalSnapshot || { initialized: false, byKey: {} };
       state.arrivalSnapshot.byKey = state.arrivalSnapshot.byKey || {};
+      state.arrivalHistory = state.arrivalHistory && typeof state.arrivalHistory === 'object' ? state.arrivalHistory : {};
       state.pushHistory = Array.isArray(state.pushHistory) ? state.pushHistory : [];
       state.cache = Object.assign(defaultDb().cache, state.cache || {});
+      state.cache.poReceiveBySn = state.cache.poReceiveBySn && typeof state.cache.poReceiveBySn === 'object' ? state.cache.poReceiveBySn : {};
       return state;
     } catch {
       // try backup
@@ -76,7 +80,7 @@ export function poTrackKey(sn, sku) {
   return `${String(sn || '').trim()}_${String(sku || '').trim().toUpperCase()}`;
 }
 
-export function updatePoTrack({ sn, sku, stage, eta, note, actor }) {
+export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, note, actor }) {
   const db = loadDb();
   const key = poTrackKey(sn, sku);
   const prev = db.poTrack[key] || {};
@@ -92,6 +96,14 @@ export function updatePoTrack({ sn, sku, stage, eta, note, actor }) {
   if (eta !== undefined && eta !== (prev.eta || '')) {
     changes.push(`预计到货: ${prev.eta || '未设'} -> ${eta || '清空'}`);
     next.eta = String(eta || '').slice(0, 10);
+  }
+  if (arrivedAt !== undefined && arrivedAt !== (prev.arrivedAt || '')) {
+    const cleanArr = String(arrivedAt || '').slice(0, 10);
+    changes.push(`实际入库时间: ${prev.arrivedAt || '未记'} -> ${cleanArr || '清空'}`);
+    next.arrivedAt = cleanArr;
+    next.arrivedTimeFull = cleanArr;
+    next.arrivedAtSource = cleanArr ? '手动标注' : '';
+    next.arrivedAtManual = Boolean(cleanArr);
   }
   if (note !== undefined && note !== (prev.note || '')) {
     changes.push(`备注更新`);

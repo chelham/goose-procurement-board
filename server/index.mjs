@@ -133,6 +133,7 @@ const server = http.createServer(async (req, res) => {
         sku,
         stage: body.stage,
         eta: body.eta,
+        arrivedAt: body.arrivedAt,
         note: body.note,
         actor: session.name,
       });
