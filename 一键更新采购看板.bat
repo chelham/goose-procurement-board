@@ -25,8 +25,7 @@ if %errorlevel% neq 0 (
 )
 
 echo.
-echo Update complete! Restarting LAN Procurement Board...
-timeout /t 1 /nobreak >nul
-start "" cmd /c "timeout /t 3 /nobreak >nul && start http://localhost:3500"
-node server/index.mjs
-pause
+echo Update complete! Starting LAN Procurement Board silently (no black box)...
+start "" wscript.exe //nologo "%~dp0scripts\start-silent.vbs"
+timeout /t 2 /nobreak >nul
+exit /b 0
