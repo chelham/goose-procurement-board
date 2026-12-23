@@ -511,15 +511,70 @@ export class ProcurementSyncService {
   getBoardPayload(session) {
     const db = loadDb();
     const todayCn = todayCnYmd();
-    // Build PO-level supplier fallback so sibling SKUs on the same PO inherit supplier cleanly
+
+    // Build chronological supplier inheritance resolver:
+    // Priority: 1) explicit on this PO+SKU (Feishu/manual/Excel) -> 2) sibling item on same PO -> 3) latest historical factory for this SKU -> 4) latest historical factory for this model -> 5) unmasked ERP supplier
+    const allCachedOrders = Array.isArray(db.cache.orders) ? db.cache.orders : [];
+    const orderByKey = new Map();
+    for (const o of allCachedOrders) {
+      if (o && o.key) orderByKey.set(o.key, o);
+    }
     const supplierBySn = new Map();
+    const supplierBySkuHist = new Map();
+    const supplierByCodeHist = new Map();
     for (const [k, tr] of Object.entries(db.poTrack || {})) {
-      if (tr && tr.supplier) {
-        const snPart = String(k || '').split('_')[0].trim().toUpperCase();
-        if (snPart && !supplierBySn.has(snPart)) supplierBySn.set(snPart, String(tr.supplier).trim());
+      const sup = String(tr?.supplier || '').trim();
+      if (!sup) continue;
+      const o = orderByKey.get(k) || null;
+      const snUp = String(o?.sn || k.split('_')[0] || '').trim().toUpperCase();
+      const skuUp = String(o?.sku || k.split('_').slice(1).join('_') || '').trim().toUpperCase();
+      const codeUp = String(o?.code || extractModelInfo(skuUp).code || '').trim().toUpperCase();
+      const orderDate = String(o?.orderDate || '').slice(0, 10);
+      const updatedAt = String(tr?.updatedAt || '');
+      if (snUp) {
+        const prev = supplierBySn.get(snUp);
+        if (!prev || updatedAt > prev.updatedAt) supplierBySn.set(snUp, { supplier: sup, updatedAt });
+      }
+      if (skuUp) {
+        if (!supplierBySkuHist.has(skuUp)) supplierBySkuHist.set(skuUp, []);
+        supplierBySkuHist.get(skuUp).push({ supplier: sup, orderDate, updatedAt });
+      }
+      if (codeUp && codeUp !== 'UNKNOWN') {
+        if (!supplierByCodeHist.has(codeUp)) supplierByCodeHist.set(codeUp, []);
+        supplierByCodeHist.get(codeUp).push({ supplier: sup, orderDate, updatedAt });
       }
     }
-    const orders = (db.cache.orders || [])
+    const pickHistSupplier = (list, targetDate) => {
+      if (!list || !list.length) return '';
+      const cmpDesc = (a, b) => (b.orderDate || '').localeCompare(a.orderDate || '')
+        || (b.updatedAt || '').localeCompare(a.updatedAt || '');
+      if (targetDate) {
+        const prior = list.filter((x) => x.orderDate && x.orderDate <= targetDate).sort(cmpDesc);
+        if (prior.length) return prior[0].supplier;
+      }
+      const sorted = [...list].sort(cmpDesc);
+      return sorted[0].supplier;
+    };
+    const resolveOrderSupplier = (o, tr) => {
+      const explicit = String(tr?.supplier || '').trim();
+      if (explicit) return { supplier: explicit, supplierInherited: false, supplierSource: 'explicit' };
+      const snUp = String(o?.sn || '').trim().toUpperCase();
+      const sib = snUp ? supplierBySn.get(snUp) : null;
+      if (sib && sib.supplier) return { supplier: sib.supplier, supplierInherited: true, supplierSource: 'po_sibling' };
+      const targetDate = String(o?.orderDate || '').slice(0, 10);
+      const skuUp = String(o?.sku || '').trim().toUpperCase();
+      const fromSku = skuUp ? pickHistSupplier(supplierBySkuHist.get(skuUp), targetDate) : '';
+      if (fromSku) return { supplier: fromSku, supplierInherited: true, supplierSource: 'sku_default' };
+      const codeUp = String(o?.code || extractModelInfo(skuUp).code || '').trim().toUpperCase();
+      const fromCode = (codeUp && codeUp !== 'UNKNOWN') ? pickHistSupplier(supplierByCodeHist.get(codeUp), targetDate) : '';
+      if (fromCode) return { supplier: fromCode, supplierInherited: true, supplierSource: 'model_default' };
+      const erpRaw = String(o?.erpSupplier || '').trim();
+      const erp = erpRaw && !/^\*+$/.test(erpRaw) ? erpRaw : '';
+      if (erp) return { supplier: erp, supplierInherited: false, supplierSource: 'erp' };
+      return { supplier: '', supplierInherited: false, supplierSource: '' };
+    };
+
+    const orders = allCachedOrders
       .filter((o) => {
         // Keep ALL active pending orders AND ALL arrived / finished / closed orders!
         // Cancelled orders (status === -1) were already excluded during sync.
@@ -571,12 +626,12 @@ export class ProcurementSyncService {
         const recentLxArrived = isRecentLingxingArrived({ arrived, lxArrivedAt: lxInfo.arrivedAt }, todayCn, 2);
 
         const sea = detectSeason(o.cnName || '');
-        const supplier = (tr && tr.supplier)
-          || supplierBySn.get(String(o.sn || '').trim().toUpperCase())
-          || (o.erpSupplier || '');
+        const supInfo = resolveOrderSupplier(o, tr);
         return {
           ...o,
-          supplier,
+          supplier: supInfo.supplier,
+          supplierInherited: supInfo.supplierInherited,
+          supplierSource: supInfo.supplierSource,
           seasonId: sea.id,
           seasonName: sea.name,
           stage,

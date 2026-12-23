@@ -627,12 +627,16 @@
 
       const supOpts = getAllSupplierNames(BOARD && BOARD.orders);
       const supSt = o.supplier ? supplierStyle(o.supplier) : null;
+      const supTip = o.supplierInherited
+        ? '默认沿用该 SKU 历史工厂（飞书同步不同工厂时将自动覆盖）'
+        : (editable ? '切换或补录供应商（自动保存）' : '点击按该供应商筛选');
+      const supDash = o.supplierInherited ? ';border-style:dashed' : '';
       const supplierHtml = editable
-        ? ('<select class="ctl" title="切换或补录供应商（自动保存）" style="padding:1px 5px;font-size:10.5px;font-weight:700;border-radius:6px;' + (supSt ? ('background:' + supSt.bg + ';color:' + supSt.fg + ';border-color:' + supSt.bd) : 'color:var(--ink3)') + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{supplier:this.value})">'
+        ? ('<select class="ctl" title="' + esc(supTip) + '" style="padding:1px 5px;font-size:10.5px;font-weight:700;border-radius:6px;' + (supSt ? ('background:' + supSt.bg + ';color:' + supSt.fg + ';border-color:' + supSt.bd + supDash) : 'color:var(--ink3)') + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{supplier:this.value})">'
           + '<option value="">未标供应商</option>'
           + supOpts.map(function (sp) { return '<option value="' + esc(sp) + '"' + (o.supplier === sp ? ' selected' : '') + '>' + esc(sp) + '</option>'; }).join('')
           + '</select>')
-        : (o.supplier ? ('<span style="cursor:pointer" title="点击按该供应商筛选" onclick="toggleSupplierFilter(\'' + jsq(o.supplier) + '\')">' + supplierBadgeHtml(o.supplier) + '</span>') : '');
+        : (o.supplier ? ('<span style="cursor:pointer" title="' + esc(supTip) + '" onclick="toggleSupplierFilter(\'' + jsq(o.supplier) + '\')"><span class="tag" style="background:' + supSt.bg + ';color:' + supSt.fg + ';border:1px ' + (o.supplierInherited ? 'dashed' : 'solid') + ' ' + supSt.bd + ';padding:0 6px;font-size:10.5px">' + esc(o.supplier) + '</span></span>') : '');
 
       return '<tr data-po-key="' + esc(o.key || (o.sn + '_' + o.sku.toUpperCase())) + '" style="' + rowBg + '">'
         + '<td class="tnum" style="min-width:195px;white-space:nowrap"><div class="row-w" style="gap:5px"><span class="b" style="font-size:13.5px">' + esc(o.orderDate || '-') + '</span>' + dateBadgeHtml + supplierHtml + '</div>'
@@ -1045,10 +1049,10 @@
         if (o.supplier) supCountMap[o.supplier] = (supCountMap[o.supplier] || 0) + 1;
         else supUnsetCnt++;
       });
-      const supplierBarHtml = '<div class="row-w" style="padding-top:8px;border-top:1px dashed var(--line);gap:6px">'
-        + '<span class="b" style="font-size:12px;color:var(--ink2);white-space:nowrap">🏭 供应商：</span>'
+      const supplierBarHtml = '<div class="row-w" style="gap:6px">'
+        + '<span class="b" style="font-size:12px;color:var(--ink2);white-space:nowrap">🏭 工厂：</span>'
         + '<div class="pills">'
-        + '<button class="pill ' + (S.supplier === 'all' ? 'on-ac' : '') + '" onclick="S.supplier=\'all\';render()">全部供应商 <span class="pcnt">' + supplierFacetPool.length + '</span></button>'
+        + '<button class="pill ' + (S.supplier === 'all' ? 'on-ac' : '') + '" onclick="S.supplier=\'all\';render()">全部工厂 <span class="pcnt">' + supplierFacetPool.length + '</span></button>'
         + allSupplierNames.map(function (sp) {
           const cnt = supCountMap[sp] || 0;
           const on = S.supplier === sp;
@@ -1075,7 +1079,7 @@
         return (baseSeasonCountMap[se.id] || 0) > 0 || (seasonCountMap[se.id] || 0) > 0 || CORE_SEASON_IDS[se.id] || S.season === se.id;
       });
       const seasonBarHtml = '<div class="row-w" style="padding-top:8px;border-top:1px dashed var(--line);gap:6px">'
-        + '<span class="b" style="font-size:12px;color:var(--ink2);white-space:nowrap">🌸 鹅服季节/节日：</span>'
+        + '<span class="b" style="font-size:12px;color:var(--ink2);white-space:nowrap">🌸 节日/季节：</span>'
         + '<div class="pills">'
         + '<button class="pill ' + (S.season === 'all' ? 'on-ac' : '') + '" onclick="S.season=\'all\';render()">全部季节 <span class="pcnt">' + seasonFacetPool.length + '</span></button>'
         + visibleSeasons.map(function (se) {
@@ -1087,7 +1091,7 @@
         }).join('')
         + '</div></div>';
 
-      // Filter Toolbar (stage counts also dynamically reflect selected Season, Supplier & Age!)
+      // Filter Toolbar (Order from top to bottom: 1. 工厂 -> 2. 节日/季节 -> 3. 状态)
       const closedSubBar = isClosedView ? (function () {
         const seaClosed = closedPool.filter(function (o) { return (S.season === 'all' || o.seasonId === S.season) && matchSupplier(o) && matchSearchQ(o); });
         const cntFull = seaClosed.filter(function (o) { return o.closeType === 'full_arrived'; }).length;
@@ -1103,8 +1107,9 @@
           + '</div></div>';
       })() : '';
 
-      const toolbar = '<div class="card" style="padding:10px 14px;display:flex;flex-direction:column;gap:8px">'
-        + '<div class="row-b"><div class="pills">'
+      const stageBarHtml = '<div class="row-b" style="padding-top:8px;border-top:1px dashed var(--line)"><div class="row-w" style="gap:6px">'
+        + '<span class="b" style="font-size:12px;color:var(--ink2);white-space:nowrap">📋 状态：</span>'
+        + '<div class="pills">'
         + '<button class="pill ' + (S.stage === 'all_orders' ? 'on' : '') + '" title="总面板：查看全部已到货与未到货采购单（不隐藏已结单/老单）" onclick="switchStageView(\'all_orders\')">📊 全部总览 <span class="pcnt">' + allOverviewFacetPool.length + '</span></button>'
         + '<button class="pill ' + (S.stage === 'all' ? 'on-ac' : '') + '" onclick="switchStageView(\'all\')">全部未到货 (' + stageFacetPool.length + ')</button>'
         + stageStats.filter(function (st) { return st.id !== 'arrived' || st.count > 0 || S.stage === 'arrived'; }).map(function (st) {
@@ -1112,7 +1117,7 @@
         }).join('')
         + '<button class="pill ' + (S.stage === 'closed' ? 'on' : '') + '" style="' + (S.stage === 'closed' ? '' : 'border-style:dashed;color:var(--ink2)') + '" title="包含所有全部已到货、已完结实到&lt;5件、待到&lt;5件与手动结单（全部未到货面板不显示）" onclick="switchStageView(S.stage===\'closed\'?\'all\':\'closed\')">🏁 已结单 <span class="pcnt">' + closedFacetPool.length + '</span></button>'
         + '<button class="pill ' + (S.stage === 'today_updated' ? 'on-ac' : '') + '" style="' + (S.stage === 'today_updated' ? '' : 'border-color:#99F6E4;color:var(--ac);background:var(--ac-bg)') + '" title="一键查询今天（' + esc(todayStr()) + '）修改过状态/ETA/备注或同步更新的所有采购单" onclick="switchStageView(S.stage===\'today_updated\'?\'all\':\'today_updated\')">🆕 当日更新 <span class="pcnt">' + todayUpdatedFacetPool.length + '</span></button>'
-        + '</div><div class="row-w">'
+        + '</div></div><div class="row-w">'
         + (owners.length ? ('<select class="ctl" onchange="S.owner=this.value;render()"><option value="all">全部运营</option>' + owners.map(function (ow) { return '<option value="' + esc(ow) + '"' + (S.owner === ow ? ' selected' : '') + '>运营：' + esc(ow) + '</option>'; }).join('') + '</select>') : '')
         + '<label style="font-size:12px;color:var(--ink2);display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="默认隐藏下单超过 90 天（3个月）的老单"><input type="checkbox" ' + (S.showOver90 ? 'checked' : '') + ' onchange="S.showOver90=this.checked;render()"/>含&gt;3个月老单(' + over90Cnt + ')</label>'
         + '<label style="font-size:12px;color:var(--ink2);display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="隐藏待到≤10件且已到≥90%的零星尾差单"><input type="checkbox" ' + (S.hideTail ? 'checked' : '') + ' onchange="S.hideTail=this.checked;render()"/>隐藏尾差单(' + tailCnt + ')</label>'
@@ -1125,11 +1130,14 @@
         + '<option value="wait_desc"' + (S.sort === 'wait_desc' ? ' selected' : '') + '>📦 待到数量最多</option>'
         + '<option value="num_asc"' + (S.sort === 'num_asc' ? ' selected' : '') + '>🔢 编号从小到大</option>'
         + '</select>'
-        + '<input data-fk="main_q" class="ctl" style="width:195px" value="' + esc(S.q) + '" oninput="onSearchInp(function(){S.q=event.target.value})" oncompositionend="window._ime=false;S.q=this.value;render()" placeholder="搜供应商/下单日/单号/编号..." />'
+        + '<input data-fk="main_q" class="ctl" style="width:195px" value="' + esc(S.q) + '" oninput="onSearchInp(function(){S.q=event.target.value})" oncompositionend="window._ime=false;S.q=this.value;render()" placeholder="搜工厂/下单日/单号/编号..." />'
         + '<button class="btn btn-sm btn-p" onclick="exportCsv()">⬇ 导出CSV</button>'
-        + '</div></div>'
+        + '</div></div>';
+
+      const toolbar = '<div class="card" style="padding:10px 14px;display:flex;flex-direction:column;gap:8px">'
         + supplierBarHtml
         + seasonBarHtml
+        + stageBarHtml
         + closedSubBar
         + '</div>';
 
@@ -1235,7 +1243,10 @@
           target.arrivedTimeFull = patch.arrivedAt;
           target.arrivedAtSource = patch.arrivedAt ? '手动标注' : '';
         }
-        if (patch.supplier !== undefined) target.supplier = patch.supplier;
+        if (patch.supplier !== undefined) {
+          target.supplier = patch.supplier;
+          target.supplierInherited = false;
+        }
         if (patch.note !== undefined) target.note = patch.note;
         target.updatedBy = (BOARD.session && BOARD.session.name) || '采购员';
         target.updatedAt = new Date().toISOString();
@@ -1260,6 +1271,9 @@
           toast('保存失败：' + (json.error || res.status));
           loadBoard(true);
           return;
+        }
+        if (patch.supplier !== undefined) {
+          loadBoard(true);
         }
         toast(patch.stage === 'closed'
           ? ('✓ 已结单归档：' + sn + '（已从全部未到货隐藏，可在「🏁 已结单」查看）')
