@@ -241,6 +241,8 @@ export class ProcurementSyncService {
         const status = Number(po.status ?? 0);
         const statusText = String(po.status_text || (status === 2 ? '待到货' : status === 9 ? '已完成' : '采购中'));
         const buyer = String(po.opt_realname || po.create_realname || '').trim();
+        const rawSup = String(po.supplier_name || '').trim();
+        const erpSupplier = (rawSup && rawSup !== '***' && rawSup !== '-' && rawSup !== '--') ? rawSup : '';
         const wh = String(po.ware_house_name || '国内仓').trim();
         const overdueDays = Math.max(0, Math.round(Number(po.overdue_days || 0)));
         const poRemark = String(po.remark || '').trim();
@@ -282,6 +284,7 @@ export class ProcurementSyncService {
             arrived,
             wait: waitQty,
             erpEta,
+            erpSupplier,
             buyer,
             wh: String(item.ware_house_name || wh || '国内仓'),
             overdueDays,
@@ -508,6 +511,14 @@ export class ProcurementSyncService {
   getBoardPayload(session) {
     const db = loadDb();
     const todayCn = todayCnYmd();
+    // Build PO-level supplier fallback so sibling SKUs on the same PO inherit supplier cleanly
+    const supplierBySn = new Map();
+    for (const [k, tr] of Object.entries(db.poTrack || {})) {
+      if (tr && tr.supplier) {
+        const snPart = String(k || '').split('_')[0].trim().toUpperCase();
+        if (snPart && !supplierBySn.has(snPart)) supplierBySn.set(snPart, String(tr.supplier).trim());
+      }
+    }
     const orders = (db.cache.orders || [])
       .filter((o) => {
         // Keep ALL active pending orders AND ALL arrived / finished / closed orders!
@@ -560,8 +571,12 @@ export class ProcurementSyncService {
         const recentLxArrived = isRecentLingxingArrived({ arrived, lxArrivedAt: lxInfo.arrivedAt }, todayCn, 2);
 
         const sea = detectSeason(o.cnName || '');
+        const supplier = (tr && tr.supplier)
+          || supplierBySn.get(String(o.sn || '').trim().toUpperCase())
+          || (o.erpSupplier || '');
         return {
           ...o,
+          supplier,
           seasonId: sea.id,
           seasonName: sea.name,
           stage,
@@ -587,7 +602,7 @@ export class ProcurementSyncService {
       .sort((a, b) => (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn));
 
     return {
-      appVersion: '1.5',
+      appVersion: '1.6',
       baseDate: todayCn,
       lastSyncAt: db.cache.poFetchedAtMs ? new Date(db.cache.poFetchedAtMs).toISOString() : '',
       syncing: this.syncing,

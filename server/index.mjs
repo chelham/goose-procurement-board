@@ -7,7 +7,7 @@ import { loadDb, updatePoTrack } from './store.mjs';
 import { ProcurementSyncService } from './syncService.mjs';
 import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
 import { buildTemplateXlsx, parseSpreadsheetBuffer, normalizeStageInput, normalizeDateInput } from './excel.mjs';
-import { applyBitableRecords } from './bitableSync.mjs';
+import { applyBitableRecords, normalizeSupplier } from './bitableSync.mjs';
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3500);
@@ -199,6 +199,7 @@ const server = http.createServer(async (req, res) => {
         stage: body.stage,
         eta: body.eta,
         arrivedAt: body.arrivedAt,
+        supplier: body.supplier !== undefined ? normalizeSupplier(body.supplier) : undefined,
         note: body.note,
         actor: session.name,
       });
@@ -262,6 +263,7 @@ const server = http.createServer(async (req, res) => {
       const findCol = (re) => headers.findIndex((h) => re.test(String(h || '').trim()));
       const snCol = findCol(/采购单号|单号|order_sn|^po$/i);
       const skuCol = findCol(/^sku$|商品sku|货号/i);
+      const supCol = findCol(/供应商|工厂|厂家|supplier/i);
       const stageCol = findCol(/物流.*状态|跟进状态|状况|状态|stage/i);
       const etaCol = findCol(/预计到货|到货时间|到货日|交期|eta/i);
       const noteCol = findCol(/备注|说明|物流单号|note|remark/i);
@@ -269,8 +271,8 @@ const server = http.createServer(async (req, res) => {
       if (snCol < 0) {
         return sendJson(res, 400, { ok: false, error: '表格缺少「采购单号」列，请先下载导入模板或保留表头「采购单号」' });
       }
-      if (stageCol < 0 && etaCol < 0 && noteCol < 0) {
-        return sendJson(res, 400, { ok: false, error: '未识别到「物流跟进状态」「预计到货日」或「备注」列' });
+      if (supCol < 0 && stageCol < 0 && etaCol < 0 && noteCol < 0) {
+        return sendJson(res, 400, { ok: false, error: '未识别到「供应商」「物流跟进状态」「预计到货日」或「备注」列' });
       }
 
       const payload = syncService.getBoardPayload(session);
@@ -317,12 +319,17 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
+        const rawSup = supCol >= 0 ? normalizeSupplier(row[supCol]) : '';
         const rawNote = noteCol >= 0 ? String(row[noteCol] == null ? '' : row[noteCol]).trim() : '';
         const hasNoteCol = noteCol >= 0 && rawNote !== '';
 
         for (const t of targets) {
           const patch = {};
           const diffs = [];
+          if (rawSup && rawSup !== (t.supplier || '')) {
+            patch.supplier = rawSup;
+            diffs.push(`供应商：${t.supplier || '未设'} → ${rawSup}`);
+          }
           if (!stParsed.empty && stParsed.value !== t.stage) {
             patch.stage = stParsed.value;
             diffs.push(`状态：${STAGE_LABELS[t.stage] || t.stage} → ${STAGE_LABELS[stParsed.value] || stParsed.value}`);
@@ -355,6 +362,7 @@ const server = http.createServer(async (req, res) => {
           updatePoTrack({
             sn: item.sn,
             sku: item.sku,
+            supplier: item.patch.supplier,
             stage: item.patch.stage,
             eta: item.patch.eta,
             note: item.patch.note,

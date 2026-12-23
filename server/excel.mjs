@@ -209,12 +209,13 @@ export function buildTemplateXlsx({ orders = [], stageLabelMap = {} }) {
     '中文品名',
     '季节',
     '待到货',
+    '供应商(可改)',
     '物流跟进状态(可改)',
     '预计到货日(可改)',
     '工厂/物流备注(可改)',
   ];
-  const colWidths = [16, 18, 12, 13, 30, 12, 10, 18, 17, 28];
-  const editCols = new Set([7, 8, 9]);
+  const colWidths = [16, 18, 12, 13, 30, 12, 10, 14, 18, 17, 28];
+  const editCols = new Set([7, 8, 9, 10]);
 
   const rows = orders.map((o) => [
     o.sn,
@@ -224,6 +225,7 @@ export function buildTemplateXlsx({ orders = [], stageLabelMap = {} }) {
     o.cnName || '',
     o.seasonName || '',
     Number(o.wait || 0),
+    o.supplier || '',
     stageLabelMap[o.stage] || '已下单',
     o.eta || '',
     o.note || '',
@@ -234,6 +236,7 @@ export function buildTemplateXlsx({ orders = [], stageLabelMap = {} }) {
   const guideHeaders = ['填写项', '说明与可选值'];
   const guideRows = [
     ['定位方式', '系统优先按「采购单号 + SKU」精确匹配；如果只填「采购单号」不填 SKU，会自动批量更新该采购单下的全部未到货商品。'],
+    ['供应商(可改)', '可填写如：YM（米）、FK（康）、SW（吾）、XHS（鑫）、YM（云美）、YF（梵）、YBH（伊）等（留空则保持原值不变）。'],
     ['物流跟进状态(可改)', '可选填写：已下单、排单中、生产中、质检/包装、待发货、已发国内仓、已到货、已结单（留空则保持原状态不变）。'],
     ['预计到货日(可改)', '支持格式：2026-12-25、2026/12/25、12-25 或直接用 Excel 日期格式（留空保持不变，填「清空」可清除原日期）。'],
     ['工厂/物流备注(可改)', '填写工厂交期说明或快递单号（留空保持原备注不变）。'],

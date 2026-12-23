@@ -24,6 +24,7 @@
     if (/^(预计发货时间|预计发货日期|计划发货时间|计划发货日期)$/.test(k)) return 'planShipDate';
     if (/^(实际发货日期|实际发货时间|发货日期|发货时间)$/.test(k)) return 'actualShipDate';
     if (/^(发货数量|实发数量|已发数量)$/.test(k)) return 'shipQty';
+    if (/^(供应商|工厂|厂家|供应商简称|供应商名称|合作工厂|supplier|factory|vendor)$/.test(k) || k.includes('供应商')) return 'supplier';
     if (/^(备注|物流单号|快递单号|跟进备注|异常说明|工厂备注)$/.test(k)) return 'remark';
     return '';
   }
@@ -190,7 +191,7 @@
       for (const recId of Object.keys(state.recordsById)) {
         const rf = state.recordsById[recId];
         if (!rf || typeof rf !== 'object') continue;
-        const row = { sn: '', sku: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', hasEtaCol: hasEtaField, remark: '' };
+        const row = { sn: '', sku: '', supplier: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', hasEtaCol: hasEtaField, remark: '' };
         for (const fldId of Object.keys(rf)) {
           const meta = state.fieldsById[fldId];
           if (!meta || !meta.role) continue;
@@ -220,7 +221,7 @@
       const rf = state.namedRecordsByKey[recId];
       if (!rf || typeof rf !== 'object') continue;
       const hasNamedEta = Object.keys(rf).some(function (c) { return classifyFieldRole(c) === 'eta'; });
-      const row = { sn: '', sku: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', hasEtaCol: hasNamedEta, remark: '' };
+      const row = { sn: '', sku: '', supplier: '', stageText: '', planShipDate: '', actualShipDate: '', shipQty: 0, eta: '', hasEtaCol: hasNamedEta, remark: '' };
       for (const colName of Object.keys(rf)) {
         const role = classifyFieldRole(colName);
         if (!role) continue;
@@ -253,7 +254,7 @@
       const fieldNames = Object.values(state.fieldsById).map(function (f) { return f.name; }).filter(Boolean);
       if (!rows.length && !fieldNames.length) return;
       const sig = rows.length + ':' + rows.map(function (r) {
-        return [r.sn, r.sku, r.stageText, r.eta, r.actualShipDate, r.planShipDate, r.shipQty, r.remark].join('|');
+        return [r.sn, r.sku, r.supplier || '', r.stageText, r.eta, r.actualShipDate, r.planShipDate, r.shipQty, r.remark].join('|');
       }).join('\n');
       if (sig === state.lastEmitSig) return;
       state.lastEmitSig = sig;

@@ -342,17 +342,48 @@
       { id: '91p',   label: '>90 天老单', min: 91, max: 99999, color: '#7F1D1D' },
     ];
 
+    const SUPPLIER_PRESETS = [
+      { name: 'YM（米）',   bg: '#FFEDD5', fg: '#9A3412', bd: '#FDBA74' },
+      { name: 'FK（康）',   bg: '#E0F2FE', fg: '#0369A1', bd: '#7DD3FC' },
+      { name: 'SW（吾）',   bg: '#FEF3C7', fg: '#92400E', bd: '#FCD34D' },
+      { name: 'XHS（鑫）',  bg: '#CCFBF1', fg: '#0F766E', bd: '#5EEAD4' },
+      { name: 'YM（云美）', bg: '#FFE4E6', fg: '#BE123C', bd: '#FDA4AF' },
+      { name: 'YF（梵）',   bg: '#F3E8FF', fg: '#6B21A8', bd: '#D8B4FE' },
+      { name: 'YBH（伊）',  bg: '#DCFCE7', fg: '#166534', bd: '#86EFAC' },
+    ];
+    function supplierStyle(name) {
+      const s = String(name || '').trim();
+      const hit = SUPPLIER_PRESETS.find(function (p) { return p.name === s; });
+      return hit || { name: s, bg: '#EFECE4', fg: '#343A46', bd: '#D2CEC2' };
+    }
+    function supplierBadgeHtml(name) {
+      if (!name) return '';
+      const st = supplierStyle(name);
+      return '<span class="tag" style="background:' + st.bg + ';color:' + st.fg + ';border:1px solid ' + st.bd + ';padding:0 6px;font-size:10.5px">' + esc(name) + '</span>';
+    }
+    function getAllSupplierNames(orders) {
+      const list = SUPPLIER_PRESETS.map(function (p) { return p.name; });
+      const seen = {};
+      list.forEach(function (n) { seen[n] = 1; });
+      (orders || []).forEach(function (o) {
+        const s = String(o && o.supplier || '').trim();
+        if (s && !seen[s]) { seen[s] = 1; list.push(s); }
+      });
+      return list;
+    }
+
     const S = {
       stage: 'all',        // all | all_orders | closed | today_updated | stageId
       closedType: 'all',   // all | full_arrived | low | manual (only in closed view)
       season: 'all',       // all | seasonId
+      supplier: 'all',     // all | __unset__ | supplierName
       ageBucket: 'all',    // all | bucketId
       owner: 'all',        // all | principal
       sort: 'date_asc',    // date_asc (default!) | updated_desc | arrived_desc | date_desc | eta_asc | wait_desc | num_asc
       q: '',
       showOver90: false,   // 默认隐藏 >3 个月（>90天）的老单！
       hideTail: true,      // 默认隐藏工厂零星尾差单（待到≤10件且已到≥90%）
-      barMode: 'age',      // age | season
+      barMode: 'age',      // age | season | supplier
       logTab: 'audit',     // audit | push
       loginMode: 'buyer',
       demoEdit: false,     // 仅离线预览模式演示采购编辑视角
@@ -487,6 +518,10 @@
       S.season = (S.season === id) ? 'all' : id;
       render();
     }
+    function toggleSupplierFilter(name) {
+      S.supplier = (S.supplier === name) ? 'all' : name;
+      render();
+    }
 
     // ==================== MAIN RENDER ====================
     function enrichOrder(o) {
@@ -590,8 +625,17 @@
           ? ('<span class="b" style="font-size:13px;color:var(--ink2)">' + (o.wait > 0 ? ('待到 ' + o.wait.toLocaleString('en-US')) : '已完结') + '</span><span class="tag tag-n" style="padding:0 4px;font-size:10px">' + esc(o.statusText || '结单') + '</span>')
           : ('<span class="tw b" style="font-size:13.5px">待到 ' + o.wait.toLocaleString('en-US') + '</span>' + (o.isTail ? '<span class="tag tag-n" style="padding:0 4px;font-size:10px">尾差</span>' : ''));
 
+      const supOpts = getAllSupplierNames(BOARD && BOARD.orders);
+      const supSt = o.supplier ? supplierStyle(o.supplier) : null;
+      const supplierHtml = editable
+        ? ('<select class="ctl" title="切换或补录供应商（自动保存）" style="padding:1px 5px;font-size:10.5px;font-weight:700;border-radius:6px;' + (supSt ? ('background:' + supSt.bg + ';color:' + supSt.fg + ';border-color:' + supSt.bd) : 'color:var(--ink3)') + '" onchange="savePo(\'' + jsq(o.sn) + '\',\'' + jsq(o.sku) + '\',{supplier:this.value})">'
+          + '<option value="">未标供应商</option>'
+          + supOpts.map(function (sp) { return '<option value="' + esc(sp) + '"' + (o.supplier === sp ? ' selected' : '') + '>' + esc(sp) + '</option>'; }).join('')
+          + '</select>')
+        : (o.supplier ? ('<span style="cursor:pointer" title="点击按该供应商筛选" onclick="toggleSupplierFilter(\'' + jsq(o.supplier) + '\')">' + supplierBadgeHtml(o.supplier) + '</span>') : '');
+
       return '<tr data-po-key="' + esc(o.key || (o.sn + '_' + o.sku.toUpperCase())) + '" style="' + rowBg + '">'
-        + '<td class="tnum" style="min-width:175px;white-space:nowrap"><div class="row-w" style="gap:6px"><span class="b" style="font-size:13.5px">' + esc(o.orderDate || '-') + '</span>' + dateBadgeHtml + '</div>'
+        + '<td class="tnum" style="min-width:195px;white-space:nowrap"><div class="row-w" style="gap:5px"><span class="b" style="font-size:13.5px">' + esc(o.orderDate || '-') + '</span>' + dateBadgeHtml + supplierHtml + '</div>'
         + '<div class="sub" style="margin-top:3px;font-family:monospace;font-size:11px">' + esc(o.sn) + ' · ' + esc(o.wh) + (o.buyer ? (' · ' + esc(o.buyer)) : '') + '</div>'
         + poUpdateLine + '</td>'
         + '<td style="min-width:265px"><div class="row-w" style="flex-wrap:nowrap;gap:9px">' + thumb
@@ -716,8 +760,13 @@
 
       // Filtered table rows
       const q = (S.q || '').trim().toLowerCase();
+      function matchSupplier(o) {
+        if (S.supplier === 'all') return true;
+        if (S.supplier === '__unset__') return !o.supplier;
+        return o.supplier === S.supplier;
+      }
       function matchSearchQ(o) {
-        return !q || (o.orderDate + ' ' + (o.arrivedAt || '') + ' ' + o.sn + ' ' + o.sku + ' ' + o.code + ' ' + o.shortNum + ' ' + o.cnName + ' ' + o.seasonName + ' ' + o.wh + ' ' + o.buyer + ' ' + o.principal + ' ' + o.note + ' ' + o.remark + ' ' + (o.closeReason || '') + ' ' + (o.arrivedAtSource || '')).toLowerCase().indexOf(q) !== -1;
+        return !q || (o.orderDate + ' ' + (o.arrivedAt || '') + ' ' + o.sn + ' ' + o.sku + ' ' + o.code + ' ' + o.shortNum + ' ' + o.cnName + ' ' + o.seasonName + ' ' + (o.supplier || '') + ' ' + o.wh + ' ' + o.buyer + ' ' + o.principal + ' ' + o.note + ' ' + o.remark + ' ' + (o.closeReason || '') + ' ' + (o.arrivedAtSource || '')).toLowerCase().indexOf(q) !== -1;
       }
       function matchClosedType(o) {
         if (S.closedType === 'full_arrived') return o.closeType === 'full_arrived';
@@ -726,7 +775,7 @@
         return true;
       }
       const closedSearchHits = (!isClosedView && !isAllView && !isTodayUpdatedView && q)
-        ? closedPool.filter(function (o) { return (S.season === 'all' || o.seasonId === S.season) && matchSearchQ(o); })
+        ? closedPool.filter(function (o) { return (S.season === 'all' || o.seasonId === S.season) && matchSupplier(o) && matchSearchQ(o); })
         : [];
       const fil = sourcePool.filter(function (o) {
         if (isClosedView) {
@@ -736,6 +785,7 @@
           if (S.ageBucket !== 'all' && o.bucketId !== S.ageBucket) return false;
         }
         if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        if (!matchSupplier(o)) return false;
         return matchSearchQ(o);
       }).sort(function (a, b) {
         if (S.sort === 'updated_desc') return String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) || (b.orderDate || '').localeCompare(a.orderDate || '') || b.sn.localeCompare(a.sn);
@@ -797,44 +847,71 @@
       const curSeasonBadge = curSeasonObj
         ? ('<span class="tag tag-ac" style="font-size:11px;margin-left:4px">' + (SEASON_EMOJI[curSeasonObj.id] ? (SEASON_EMOJI[curSeasonObj.id] + ' ') : '') + esc(curSeasonObj.name) + '</span>')
         : '';
+      const curSupBadge = S.supplier !== 'all'
+        ? ('<span style="margin-left:4px">' + (S.supplier === '__unset__' ? '<span class="tag tag-n" style="font-size:11px">未标供应商</span>' : supplierBadgeHtml(S.supplier)) + '</span>')
+        : '';
       const curStageLabel = (S.stage === 'all_orders' || S.stage === 'closed' || S.stage === 'today_updated' || S.stage === 'all')
         ? ''
         : stageMeta(S.stage).label;
       const curStageBadge = curStageLabel ? ('<span class="tag tag-in" style="font-size:11px;margin-left:4px">' + esc(curStageLabel) + '</span>') : '';
 
-      // 1) Stage facet pool (drives Donut Chart + Stage Pills): STRICTLY 未结单 (basePool), filtered by Season & AgeBucket
+      // 1) Stage facet pool (drives Donut Chart + Stage Pills): STRICTLY 未结单 (basePool), filtered by Season, Supplier & AgeBucket
       const stageFacetPool = basePool.filter(function (o) {
         if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        if (!matchSupplier(o)) return false;
         if (S.ageBucket !== 'all' && o.bucketId !== S.ageBucket) return false;
         return true;
       });
       const closedFacetPool = closedPool.filter(function (o) {
         if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        if (!matchSupplier(o)) return false;
         return true;
       });
       const allOverviewFacetPool = allOverviewPool.filter(function (o) {
         if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        if (!matchSupplier(o)) return false;
         return true;
       });
       const todayUpdatedFacetPool = todayUpdatedPool.filter(function (o) {
         if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        if (!matchSupplier(o)) return false;
         return true;
       });
 
-      // 2) Season facet pool (drives Season/Holiday Pills): matches current table view (filtered by Stage & AgeBucket)
+      // 2) Season facet pool (drives Season/Holiday Pills): matches current table view (filtered by Stage, Supplier & AgeBucket)
       const seasonFacetPool = sourcePool.filter(function (o) {
         if (!isClosedView && !isAllView && !isTodayUpdatedView) {
           if (S.stage !== 'all' && o.stage !== S.stage) return false;
           if (S.ageBucket !== 'all' && o.bucketId !== S.ageBucket) return false;
         }
+        if (!matchSupplier(o)) return false;
         return true;
       });
 
-      // 2b) Pending-only Season facet pool (drives Top-Right Season Bar Chart): STRICTLY 未结单 (basePool) only!
+      // 2a) Supplier facet pool (drives Supplier Pills): matches current table view (filtered by Stage, Season & AgeBucket)
+      const supplierFacetPool = sourcePool.filter(function (o) {
+        if (!isClosedView && !isAllView && !isTodayUpdatedView) {
+          if (S.stage !== 'all' && o.stage !== S.stage) return false;
+          if (S.ageBucket !== 'all' && o.bucketId !== S.ageBucket) return false;
+        }
+        if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        return true;
+      });
+
+      // 2b) Pending-only Season & Supplier facet pools (drive Top-Right Bar Chart): STRICTLY 未结单 (basePool) only!
       const pendingSeasonFacetPool = basePool.filter(function (o) {
         if (!isClosedView && !isAllView && !isTodayUpdatedView) {
           if (S.stage !== 'all' && o.stage !== S.stage) return false;
         }
+        if (!matchSupplier(o)) return false;
+        if (S.ageBucket !== 'all' && o.bucketId !== S.ageBucket) return false;
+        return true;
+      });
+      const pendingSupplierFacetPool = basePool.filter(function (o) {
+        if (!isClosedView && !isAllView && !isTodayUpdatedView) {
+          if (S.stage !== 'all' && o.stage !== S.stage) return false;
+        }
+        if (S.season !== 'all' && o.seasonId !== S.season) return false;
         if (S.ageBucket !== 'all' && o.bucketId !== S.ageBucket) return false;
         return true;
       });
@@ -845,10 +922,11 @@
           if (S.stage !== 'all' && o.stage !== S.stage) return false;
         }
         if (S.season !== 'all' && o.seasonId !== S.season) return false;
+        if (!matchSupplier(o)) return false;
         return true;
       });
 
-      // Visualization 1: Donut Chart by Active Order Stage (STRICTLY 未结单, synced with Season & Age filters!)
+      // Visualization 1: Donut Chart by Active Order Stage (STRICTLY 未结单, synced with Season, Supplier & Age filters!)
       const stageStats = ACTIVE_STAGES.map(function (st) {
         const list = stageFacetPool.filter(function (o) { return o.stage === st.id; });
         return {
@@ -857,7 +935,7 @@
           waitQty: list.reduce(function (s, o) { return s + o.wait; }, 0),
         };
       });
-      const donutCard = '<div class="card"><div class="c-head"><h2>🍩 订单状况分布（未结单）' + curSeasonBadge + '</h2>'
+      const donutCard = '<div class="card"><div class="c-head"><h2>🍩 订单状况分布（未结单）' + curSeasonBadge + curSupBadge + '</h2>'
         + '<div class="row-w" style="gap:6px">'
         + (S.stage !== 'all' && !isAllView && !isClosedView && !isTodayUpdatedView ? '<button class="btn btn-sm btn-ghost" onclick="S.stage=\'all\';render()">✕ 清除状态</button>' : '')
         + '<span class="sub">共 ' + stageFacetPool.length + ' 单未结单（不含已结单 ' + closedFacetPool.length + ' 单）</span>'
@@ -873,9 +951,28 @@
         }).join('')
         + '</div></div></div></div>';
 
-      // Visualization 2: Horizontal Bar Chart (STRICTLY 未结单 only, synced with Season & Stage filters!)
+      // Visualization 2: Horizontal Bar Chart (STRICTLY 未结单 only, synced with Season, Supplier & Stage filters!)
       let barsHtml = '';
-      if (S.barMode === 'season') {
+      if (S.barMode === 'supplier') {
+        const supMap = {};
+        pendingSupplierFacetPool.forEach(function (o) {
+          const key = o.supplier || '__unset__';
+          const lbl = o.supplier || '未标供应商';
+          if (!supMap[key]) supMap[key] = { id: key, label: lbl, count: 0, waitQty: 0 };
+          supMap[key].count++;
+          supMap[key].waitQty += o.wait;
+        });
+        const list = Object.values(supMap).sort(function (a, b) { return b.waitQty - a.waitQty || b.count - a.count; }).slice(0, 12);
+        const maxQty = Math.max(1, list[0] ? list[0].waitQty : 1);
+        barsHtml = list.map(function (it) {
+          const on = S.supplier === it.id;
+          const st = it.id === '__unset__' ? { fg: '#94A3B8' } : supplierStyle(it.id);
+          return '<div class="hbar-row ' + (on ? 'on' : '') + '" onclick="toggleSupplierFilter(\'' + jsq(it.id) + '\')">'
+            + '<div class="hbar-l">' + esc(it.label) + '</div>'
+            + '<div class="hbar-tr"><div class="hbar-f" style="width:' + (it.waitQty / maxQty * 100).toFixed(1) + '%;background:' + st.fg + '"></div></div>'
+            + '<div class="hbar-v tnum"><b>' + it.waitQty.toLocaleString('en-US') + '件</b> · ' + it.count + '单</div></div>';
+        }).join('') || '<div class="empty" style="padding:18px">当前筛选条件下暂无未结单订单</div>';
+      } else if (S.barMode === 'season') {
         if (S.season !== 'all') {
           // Drill-down: show top SKU models within the selected season & stage (pending only!)
           const skuMap = {};
@@ -925,18 +1022,49 @@
             + '<div class="hbar-v tnum"><b>' + it.count + '单</b> · ' + it.waitQty.toLocaleString('en-US') + '件</div></div>';
         }).join('');
       }
-      const barTitle = S.barMode === 'season'
-        ? (S.season !== 'all' ? '📊 款式待到货排行（未结单）' : '📊 季节待到货分布（未结单）')
-        : '📊 压单时长分布（未结单）';
-      const barCard = '<div class="card"><div class="c-head"><h2>' + barTitle + curSeasonBadge + curStageBadge + '</h2>'
+      const barTitle = S.barMode === 'supplier'
+        ? '📊 供应商待到货分布（未结单）'
+        : S.barMode === 'season'
+          ? (S.season !== 'all' ? '📊 款式待到货排行（未结单）' : '📊 季节待到货分布（未结单）')
+          : '📊 压单时长分布（未结单）';
+      const barCard = '<div class="card"><div class="c-head"><h2>' + barTitle + curSeasonBadge + curSupBadge + curStageBadge + '</h2>'
         + '<div class="pills">'
         + (S.ageBucket !== 'all' ? '<button class="btn btn-sm btn-ghost" onclick="S.ageBucket=\'all\';render()">✕ 清除时长</button>' : '')
         + (S.season !== 'all' ? '<button class="btn btn-sm btn-ghost" onclick="S.season=\'all\';render()">✕ 清除季节</button>' : '')
+        + (S.supplier !== 'all' ? '<button class="btn btn-sm btn-ghost" onclick="S.supplier=\'all\';render()">✕ 清除供应商</button>' : '')
         + '<button class="pill ' + (S.barMode === 'age' ? 'on-ac' : '') + '" style="padding:3px 9px;font-size:11.5px" onclick="S.barMode=\'age\';render()">⏱️ 等待时长</button>'
         + '<button class="pill ' + (S.barMode === 'season' ? 'on-ac' : '') + '" style="padding:3px 9px;font-size:11.5px" onclick="S.barMode=\'season\';render()">' + (S.season !== 'all' ? '🏷️ 款式件数' : '🗓️ 季节件数') + '</button>'
+        + '<button class="pill ' + (S.barMode === 'supplier' ? 'on-ac' : '') + '" style="padding:3px 9px;font-size:11.5px" onclick="S.barMode=\'supplier\';render()">🏭 供应商件数</button>'
         + '</div></div><div class="c-pad">' + barsHtml + '</div></div>';
 
-      // Dedicated Goose Clothing Season / Holiday Filter Pills (counts synced with active Stage & Age filters!)
+      // Dedicated Supplier Filter Pills (Feishu pastel colors + cross-faceted counts!)
+      const allSupplierNames = getAllSupplierNames(allOrders);
+      const supCountMap = {};
+      let supUnsetCnt = 0;
+      supplierFacetPool.forEach(function (o) {
+        if (o.supplier) supCountMap[o.supplier] = (supCountMap[o.supplier] || 0) + 1;
+        else supUnsetCnt++;
+      });
+      const supplierBarHtml = '<div class="row-w" style="padding-top:8px;border-top:1px dashed var(--line);gap:6px">'
+        + '<span class="b" style="font-size:12px;color:var(--ink2);white-space:nowrap">🏭 供应商：</span>'
+        + '<div class="pills">'
+        + '<button class="pill ' + (S.supplier === 'all' ? 'on-ac' : '') + '" onclick="S.supplier=\'all\';render()">全部供应商 <span class="pcnt">' + supplierFacetPool.length + '</span></button>'
+        + allSupplierNames.map(function (sp) {
+          const cnt = supCountMap[sp] || 0;
+          const on = S.supplier === sp;
+          const st = supplierStyle(sp);
+          const sty = on
+            ? ('background:' + st.fg + ';border-color:' + st.fg + ';color:#FFF')
+            : ('background:' + st.bg + ';border-color:' + st.bd + ';color:' + st.fg + (cnt === 0 ? ';opacity:.5' : ''));
+          return '<button class="pill" style="' + sty + '" onclick="toggleSupplierFilter(\'' + jsq(sp) + '\')">'
+            + esc(sp) + ' <span class="pcnt">' + cnt + '</span></button>';
+        }).join('')
+        + (supUnsetCnt > 0 || S.supplier === '__unset__'
+          ? ('<button class="pill ' + (S.supplier === '__unset__' ? 'on' : '') + '" style="' + (S.supplier === '__unset__' ? '' : 'border-style:dashed;color:var(--ink3)') + '" onclick="toggleSupplierFilter(\'__unset__\')">未标注 <span class="pcnt">' + supUnsetCnt + '</span></button>')
+          : '')
+        + '</div></div>';
+
+      // Dedicated Goose Clothing Season / Holiday Filter Pills (counts synced with active Stage, Supplier & Age filters!)
       const baseSeasonCountMap = {};
       sourcePool.forEach(function (o) { baseSeasonCountMap[o.seasonId] = (baseSeasonCountMap[o.seasonId] || 0) + 1; });
       const seasonCountMap = {};
@@ -959,9 +1087,9 @@
         }).join('')
         + '</div></div>';
 
-      // Filter Toolbar (stage counts also dynamically reflect selected Season & Age!)
+      // Filter Toolbar (stage counts also dynamically reflect selected Season, Supplier & Age!)
       const closedSubBar = isClosedView ? (function () {
-        const seaClosed = closedPool.filter(function (o) { return (S.season === 'all' || o.seasonId === S.season) && matchSearchQ(o); });
+        const seaClosed = closedPool.filter(function (o) { return (S.season === 'all' || o.seasonId === S.season) && matchSupplier(o) && matchSearchQ(o); });
         const cntFull = seaClosed.filter(function (o) { return o.closeType === 'full_arrived'; }).length;
         const cntLow = seaClosed.filter(function (o) { return o.closeType === 'low_arrived' || o.closeType === 'low_wait'; }).length;
         const cntMan = seaClosed.filter(function (o) { return o.closeType === 'manual'; }).length;
@@ -997,9 +1125,10 @@
         + '<option value="wait_desc"' + (S.sort === 'wait_desc' ? ' selected' : '') + '>📦 待到数量最多</option>'
         + '<option value="num_asc"' + (S.sort === 'num_asc' ? ' selected' : '') + '>🔢 编号从小到大</option>'
         + '</select>'
-        + '<input data-fk="main_q" class="ctl" style="width:190px" value="' + esc(S.q) + '" oninput="onSearchInp(function(){S.q=event.target.value})" oncompositionend="window._ime=false;S.q=this.value;render()" placeholder="搜下单日/入库日/单号/编号..." />'
+        + '<input data-fk="main_q" class="ctl" style="width:195px" value="' + esc(S.q) + '" oninput="onSearchInp(function(){S.q=event.target.value})" oncompositionend="window._ime=false;S.q=this.value;render()" placeholder="搜供应商/下单日/单号/编号..." />'
         + '<button class="btn btn-sm btn-p" onclick="exportCsv()">⬇ 导出CSV</button>'
         + '</div></div>'
+        + supplierBarHtml
         + seasonBarHtml
         + closedSubBar
         + '</div>';
@@ -1046,7 +1175,7 @@
       const col5Header = isClosedView ? '实际入库时间（领星大批货）' : '预计到货 / 实际入库时间';
       const tbl = '<div class="card" style="overflow:hidden"><div class="c-head"><h2 id="tblHeadTitle">' + esc(tblTitleText) + '</h2><span class="sub">全程隐藏单价与金额 · 点产品图放大</span></div>'
         + '<div id="mainTableWrap" class="tw" style="max-height:68vh"><table class="ct"><thead><tr>'
-        + '<th>下单时间 / 采购单号 / 最近更新</th><th>产品图 / 编号 / SKU / 季节</th><th>采购 / 已到 / 待到</th><th>物流跟进状态</th><th>' + col5Header + '</th>'
+        + '<th>下单时间 / 供应商 / 采购单号</th><th>产品图 / 编号 / SKU / 季节</th><th>采购 / 已到 / 待到</th><th>物流跟进状态</th><th>' + col5Header + '</th>'
         + '</tr></thead><tbody>'
         + (fil.map(function (o) { return buildRowHtml(o, editable); }).join('') || '<tr><td colspan="5" class="empty">' + emptyMsg + '</td></tr>')
         + '</tbody></table></div></div>';
@@ -1106,6 +1235,7 @@
           target.arrivedTimeFull = patch.arrivedAt;
           target.arrivedAtSource = patch.arrivedAt ? '手动标注' : '';
         }
+        if (patch.supplier !== undefined) target.supplier = patch.supplier;
         if (patch.note !== undefined) target.note = patch.note;
         target.updatedBy = (BOARD.session && BOARD.session.name) || '采购员';
         target.updatedAt = new Date().toISOString();
@@ -1478,9 +1608,9 @@
     function exportCsv() {
       const rows = window._exportRows || [];
       function ec(v) { const s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
-      const hd = ['下单日期', '已等天数', '采购单号', '编号', 'SKU', '中文品名', '季节', '运营负责人', '仓库', '采购员', '原采购数', '已到货', '待到货', '物流跟进状态', '结单说明', '预计到货日', '实际入库时间(大批货)', '入库时间来源', '工厂/物流备注', '最近更新人'];
+      const hd = ['下单日期', '已等天数', '供应商', '采购单号', '编号', 'SKU', '中文品名', '季节', '运营负责人', '仓库', '采购员', '原采购数', '已到货', '待到货', '物流跟进状态', '结单说明', '预计到货日', '实际入库时间(大批货)', '入库时间来源', '工厂/物流备注', '最近更新人'];
       const body = rows.map(function (o) {
-        return [o.orderDate, o.waitDays, o.sn, o.code, o.sku, o.cnName, o.seasonName, o.principal, o.wh, o.buyer, o.qty, o.arrived, o.wait, o.st.short, o.closeReason || '', o.eta, o.arrivedAt || '', o.arrivedAtSource || '', o.note || o.remark, o.updatedBy];
+        return [o.orderDate, o.waitDays, o.supplier || '', o.sn, o.code, o.sku, o.cnName, o.seasonName, o.principal, o.wh, o.buyer, o.qty, o.arrived, o.wait, o.st.short, o.closeReason || '', o.eta, o.arrivedAt || '', o.arrivedAtSource || '', o.note || o.remark, o.updatedBy];
       });
       const csv = '\uFEFF' + [hd.map(ec).join(',')].concat(body.map(function (r) { return r.map(ec).join(','); })).join('\r\n');
       const b = new Blob([csv], { type: 'text/csv;charset=utf-8;' });

@@ -80,7 +80,7 @@ export function poTrackKey(sn, sku) {
   return `${String(sn || '').trim()}_${String(sku || '').trim().toUpperCase()}`;
 }
 
-export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, arrivedTimeFull, arrivedAtSource, arrivedAtManual, note, actor }) {
+export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, arrivedTimeFull, arrivedAtSource, arrivedAtManual, supplier, note, actor }) {
   const db = loadDb();
   const key = poTrackKey(sn, sku);
   const prev = db.poTrack[key] || {};
@@ -111,6 +111,13 @@ export function updatePoTrack({ sn, sku, stage, eta, arrivedAt, arrivedTimeFull,
     next.arrivedTimeFull = cleanArr ? String(arrivedTimeFull || cleanArr).slice(0, 16) : '';
     next.arrivedAtSource = cleanArr ? (arrivedAtSource || '手动标注') : '';
     next.arrivedAtManual = cleanArr ? (arrivedAtManual !== undefined ? Boolean(arrivedAtManual) : true) : false;
+  }
+  if (supplier !== undefined) {
+    const cleanSup = String(supplier || '').trim().slice(0, 40);
+    if (cleanSup !== (prev.supplier || '')) {
+      changes.push(`供应商: ${prev.supplier || '未设'} -> ${cleanSup || '清空'}`);
+      next.supplier = cleanSup;
+    }
   }
   if (note !== undefined && note !== (prev.note || '')) {
     changes.push(`备注更新`);

@@ -13,7 +13,7 @@
 
   function computeSig(rows) {
     return rows.length + ':' + rows.map(function (r) {
-      return [r.sn, r.sku, r.stageText, r.eta, r.actualShipDate, r.planShipDate, r.shipQty, r.remark].join('|');
+      return [r.sn, r.sku, r.supplier || '', r.stageText, r.eta, r.actualShipDate, r.planShipDate, r.shipQty, r.remark].join('|');
     }).join('\n');
   }
 

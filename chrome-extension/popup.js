@@ -50,6 +50,7 @@ function parseTsvText(raw) {
 
   const iSn = colIdx(/^(po号|po单号|采购单号|po)$/i);
   const iSku = colIdx(/^(spu|sku|商品编码|款号)$/i);
+  const iSup = colIdx(/^(供应商|工厂|厂家|供应商简称|供应商名称|supplier)$/i);
   const iStage = colIdx(/^(生产进度|进度|回货进度|物流状态|状态)$/i);
   const iPlanShip = colIdx(/^(预计发货时间|预计发货日期|计划发货)$/i);
   const iActShip = colIdx(/^(实际发货日期|实际发货时间|发货日期)$/i);
@@ -73,6 +74,7 @@ function parseTsvText(raw) {
       rows.push({
         sn,
         sku,
+        supplier: iSup >= 0 ? (cols[iSup] || '') : '',
         stageText: iStage >= 0 ? (cols[iStage] || '') : '',
         planShipDate: iPlanShip >= 0 ? (cols[iPlanShip] || '') : '',
         actualShipDate: iActShip >= 0 ? (cols[iActShip] || '') : '',
@@ -91,7 +93,11 @@ function parseTsvText(raw) {
         : (cols.find((c) => /^(HM|IG)\d{4,}/i.test(c)) || '');
 
       // Standard Feishu 采购订单表 offsets relative to PO号 (poIdx):
-      // +1: SPU, +2: 图片, +3: 采购数量, +4: 下单时间, +5: 生产进度, +6: 预计发货时间, +7: 实际发货日期, +8: 发货数量, +9: 计划到货日期
+      // -1: 供应商, +1: SPU, +2: 图片, +3: 采购数量, +4: 下单时间, +5: 生产进度, +6: 预计发货时间, +7: 实际发货日期, +8: 发货数量, +9: 计划到货日期
+      const prevCell = poIdx >= 1 ? (cols[poIdx - 1] || '') : '';
+      const supFromPrev = (prevCell && !/^\d+$/.test(prevCell) && !looksLikeDateCell(prevCell)) ? prevCell : '';
+      const supplierCell = supFromPrev
+        || (cols.find((c) => /^(YM|FK|SW|XHS|YF|YBH)\s*[（(].+[）)]$/i.test(c)) || '');
       const isStandardLayout = cols.length >= poIdx + 10;
       const stageCell = isStandardLayout
         ? (cols[poIdx + 5] || '')
@@ -104,6 +110,7 @@ function parseTsvText(raw) {
       rows.push({
         sn,
         sku,
+        supplier: supplierCell,
         stageText: stageCell,
         planShipDate: planShipCell,
         actualShipDate: actShipCell,

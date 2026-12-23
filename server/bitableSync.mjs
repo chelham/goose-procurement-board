@@ -97,6 +97,24 @@ function mergeFeishuNote(prevNote = '', feishuTag = '') {
   return manualOnly ? `${manualOnly} | ${feishuTag}` : feishuTag;
 }
 
+export const KNOWN_SUPPLIERS = [
+  'YM（米）',
+  'FK（康）',
+  'SW（吾）',
+  'XHS（鑫）',
+  'YM（云美）',
+  'YF（梵）',
+  'YBH（伊）',
+];
+
+export function normalizeSupplier(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s === '-' || s === '--' || s === '***') return '';
+  const compact = s.replace(/\s+/g, '').replace(/\(/g, '（').replace(/\)/g, '）');
+  const hit = KNOWN_SUPPLIERS.find((k) => k.toUpperCase() === compact.toUpperCase());
+  return hit || s.slice(0, 40);
+}
+
 export function applyBitableRecords({ records = [], actor = '飞书多维表格同步', dryRun = false } = {}) {
   const db = loadDb();
   const orders = Array.isArray(db.cache?.orders) ? db.cache.orders : [];
@@ -153,6 +171,7 @@ export function applyBitableRecords({ records = [], actor = '飞书多维表格�
     }
 
     const mappedStage = mapBitableStage(raw.stageText || raw.stage || raw['生产进度'] || '');
+    const supplier = normalizeSupplier(raw.supplier || raw['供应商'] || raw['工厂'] || raw['厂家'] || raw['供应商简称'] || raw['供应商名称'] || '');
     const eta = normalizeDateYmd(raw.eta || raw.planArriveDate || raw['计划到货日期'] || raw['预计到货日期'] || '');
     const explicitFeishuArrDate = normalizeDateYmd(raw.arrivedAt || raw.signDate || raw['签收时间'] || raw['到货日期'] || '');
     const feishuSummary = buildFeishuSummary({
@@ -177,7 +196,8 @@ export function applyBitableRecords({ records = [], actor = '飞书多维表格�
       const isFeishuArrived = mappedStage === 'arrived' || mappedStage === 'closed';
 
       // Rule: If Lingxing ALREADY marked this PO arrived earlier than Feishu's arrived/update time,
-      // ALWAYS keep Lingxing's arrival time & status authoritative (never overwrite with later Feishu arrival)!
+      // ALWAYS keep Lingxing's arrival time & status authoritative (never overwrite with later Feishu arrival),
+      // while STILL syncing the supplier label from Feishu!
       const feishuArrDate = explicitFeishuArrDate || (isFeishuArrived ? (eta || nowCn.ymd) : '');
       const feishuCmpTime = feishuArrDate
         ? (feishuArrDate === nowCn.ymd ? nowCn.full : `${feishuArrDate} 23:59`)
@@ -189,22 +209,31 @@ export function applyBitableRecords({ records = [], actor = '飞书多维表格�
       );
 
       if (lxAlreadyArrived && (isLingxingFullArrived || isFeishuArrived || curStage === 'arrived' || curStage === 'closed') && feishuArrivedLaterThanLx) {
-        // Auto-correct if a previously saved non-manual Feishu arrivedAt was later than Lingxing's
+        const earlyPatch = {};
+        const earlyDiffs = [];
         if (!tr.arrivedAtManual && tr.arrivedAt && tr.arrivedAt > lxInfo.arrivedAt) {
+          earlyPatch.arrivedAt = lxInfo.arrivedAt;
+          earlyPatch.arrivedTimeFull = lxInfo.arrivedTimeFull;
+          earlyPatch.arrivedAtSource = lxInfo.arrivedAtSource;
+          earlyPatch.arrivedAtManual = false;
+          earlyDiffs.push(`入库时间以领星为准:${tr.arrivedAt}->${lxInfo.arrivedAt}`);
+        }
+        if (supplier && supplier !== (tr.supplier || '')) {
+          earlyPatch.supplier = supplier;
+          earlyDiffs.push(`供应商:${tr.supplier || '未设'}->${supplier}`);
+        }
+        if (earlyDiffs.length > 0) {
           if (!dryRun) {
             updatePoTrack({
               sn: o.sn,
               sku: o.sku,
-              arrivedAt: lxInfo.arrivedAt,
-              arrivedTimeFull: lxInfo.arrivedTimeFull,
-              arrivedAtSource: lxInfo.arrivedAtSource,
-              arrivedAtManual: false,
-              actor: '领星入库时间校准',
+              ...earlyPatch,
+              actor: earlyPatch.arrivedAt ? '领星入库时间校准' : actor,
             });
           }
           updated++;
           if (updatedItems.length < 40) {
-            updatedItems.push({ sn: o.sn, sku: o.sku, diff: `入库时间以领星为准:${tr.arrivedAt}->${lxInfo.arrivedAt}` });
+            updatedItems.push({ sn: o.sn, sku: o.sku, diff: earlyDiffs.join('；') });
           }
         } else {
           keptLingxingEarlier++;
@@ -215,6 +244,11 @@ export function applyBitableRecords({ records = [], actor = '飞书多维表格�
 
       const patch = {};
       const diffs = [];
+
+      if (supplier && supplier !== (tr.supplier || '')) {
+        patch.supplier = supplier;
+        diffs.push(`供应商:${tr.supplier || '未设'}->${supplier}`);
+      }
 
       // Stage protection: never downgrade Lingxing fully-arrived or Lingxing-arrived orders backwards!
       if (mappedStage && mappedStage !== curStage) {
@@ -288,6 +322,7 @@ export function applyBitableRecords({ records = [], actor = '飞书多维表格�
           arrivedTimeFull: patch.arrivedTimeFull,
           arrivedAtSource: patch.arrivedAtSource,
           arrivedAtManual: patch.arrivedAtManual,
+          supplier: patch.supplier,
           note: patch.note,
           actor,
         });
