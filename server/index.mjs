@@ -1,17 +1,26 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT_DIR, getLanAddresses } from './env.mjs';
-import { getSession, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.mjs';
-import { loadDb, updatePoTrack } from './store.mjs';
+import { CLOUD, ROOT_DIR, getLanAddresses } from './env.mjs';
+import { validateConfig, getSession, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.mjs';
+import { batch, loadDb, updatePoTrack } from './store.mjs';
 import { ProcurementSyncService } from './syncService.mjs';
-import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
+import { isFeishuConfigured, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
 import { buildTemplateXlsx, parseSpreadsheetBuffer, normalizeStageInput, normalizeDateInput } from './excel.mjs';
 import { applyBitableRecords, normalizeSupplier } from './bitableSync.mjs';
 
-const HOST = process.env.HOST || '0.0.0.0';
+import { validDay,cnDay } from './dates.mjs';
+import { backup,closeDatabase } from './database.mjs';
+import { flushOutbox } from './outbox.mjs';
+import { overview } from './overview.mjs';
+
+validateConfig();
+const HOST = process.env.HOST || (CLOUD ? '127.0.0.1':'0.0.0.0');
 const PORT = Number(process.env.PORT || 3500);
 const SYNC_MINUTES = Math.max(5, Number(process.env.SYNC_INTERVAL_MINUTES || 20));
+if (!Number.isFinite(SYNC_MINUTES) || SYNC_MINUTES>1440) throw Error('检查同步间隔');
+const attempts = new Map();
+setInterval(()=>{for (const [k,v] of attempts) if (v.until<Date.now()) attempts.delete(k);},60000).unref();
 const HTML_PATH = path.join(ROOT_DIR, 'public', 'index.html');
 
 const STAGE_LABELS = {
@@ -24,14 +33,14 @@ const STAGE_LABELS = {
   arrived: '已到货',
   closed: '已结单',
 };
-const MILESTONE_STAGES = new Set(['ready_ship', 'shipped_cn', 'arrived']);
+
 
 const syncService = new ProcurementSyncService();
 
 function corsHeadersFor(req) {
   const origin = String(req.headers.origin || '').trim();
   if (!origin) return {};
-  if (/^(chrome-extension:\/\/|https:\/\/[a-z0-9-]+\.(feishu\.cn|larksuite\.com)$|http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$)/i.test(origin)) {
+  if (/^chrome-extension:\/\/[a-p]{32}$/.test(origin)) {
     return {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -55,6 +64,7 @@ function sendJson(res, status, obj, extraHeaders = {}) {
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
+    req.setEncoding('utf8');
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
@@ -75,12 +85,44 @@ function readJsonBody(req) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: http:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  if (!URL.canParse(req.url,'http://localhost')) return sendJson(res,400,{error:'请求地址无效'});
+  const url = new URL(req.url,'http://localhost');
   const pathname = url.pathname;
   const session = getSession(req);
   const cors = corsHeadersFor(req);
 
   try {
+    const plugin = pathname.startsWith('/api/po/bitable-sync');
+    const origin = req.headers.origin;
+    if (CLOUD && req.headers['x-forwarded-proto']!=='https' && pathname!=='/api/health')
+      return sendJson(res,403,{error:'需要 HTTPS 反向代理'});
+    if (req.method==='POST' && origin && origin!==(CLOUD?process.env.PUBLIC_ORIGIN:'http://'+req.headers.host)
+        && !(plugin && cors['Access-Control-Allow-Origin'])) return sendJson(res,403,{error:'来源不匹配'});
+    if ((plugin && req.method!=='OPTIONS') || pathname==='/api/auth/login') {
+      const ip = CLOUD ? req.headers['x-real-ip'] || req.socket.remoteAddress : req.socket.remoteAddress;
+      let bucket = attempts.get(ip);
+      if (!bucket || bucket.until<Date.now()) attempts.set(ip,bucket={count:0,until:Date.now()+60000});
+      if (++bucket.count>30) return sendJson(res,429,{error:'操作频繁，请稍后重试'},cors);
+    }
+    if (req.method==='GET' && pathname==='/mobile') {
+      res.setHeader('Content-Type','text/html; charset=utf-8');
+      return res.end(fs.readFileSync(path.join(ROOT_DIR,'public','mobile.html')));
+    }
+    if (req.method==='GET' && pathname==='/api/overview') {
+      if (!session.canView) return sendJson(res,401,{locked:true});
+      const payload = syncService.getBoardPayload({...session,canEdit:false});
+      return sendJson(res,200,{...overview(payload,url.searchParams),canEdit:session.canEdit});
+    }
+    if (req.method==='POST' && pathname==='/api/retry') {
+      if (!session.canEdit) return sendJson(res,403,{error:'仅采购可补发'});
+      await flushOutbox(true);
+      return sendJson(res,200,{ok:true,pending:Object.keys(loadDb().outbox).length});
+    }
     // 0. CORS Preflight for Chrome Extension
     if (req.method === 'OPTIONS' && pathname.startsWith('/api/po/bitable-sync')) {
       res.writeHead(204, cors);
@@ -90,7 +132,7 @@ const server = http.createServer(async (req, res) => {
 
     // 0B. Chrome Extension: Ping & auth check
     if (req.method === 'GET' && pathname === '/api/po/bitable-sync/ping') {
-      const pass = String(req.headers['x-buyer-passcode'] || url.searchParams.get('passcode') || '').trim();
+      const pass = String(req.headers['x-buyer-passcode'] || '').trim();
       const authOk = session.canEdit || Boolean(pass && loginBuyer(pass));
       const db = loadDb();
       return sendJson(
@@ -99,7 +141,7 @@ const server = http.createServer(async (req, res) => {
         {
           ok: true,
           authOk,
-          cachedOrders: (db.cache?.orders || []).length,
+          cachedOrders: authOk ? db.cache.orders.length : undefined,
           serverTime: new Date().toISOString(),
         },
         cors
@@ -118,9 +160,7 @@ const server = http.createServer(async (req, res) => {
       if (!records.length) {
         return sendJson(res, 400, { ok: false, error: '未收到有效多维表格记录（records 为空）' }, cors);
       }
-      const actor = String(body.source || '').trim()
-        ? `飞书插件(${String(body.source).slice(0, 20)})`
-        : '飞书多维表格插件';
+      const actor = buyerAuth.name+'(飞书插件)';
       const result = applyBitableRecords({
         records,
         actor,
@@ -170,11 +210,6 @@ const server = http.createServer(async (req, res) => {
       if (!session.canView) {
         return sendJson(res, 200, { locked: true, session });
       }
-      const db = loadDb();
-      if (!db.cache.orders.length && syncService.client.isConfigured()) {
-        if (syncService.inflight) await syncService.inflight;
-        else await syncService.syncPurchaseOrders({ force: false, triggerPush: false });
-      }
       return sendJson(res, 200, syncService.getBoardPayload(session));
     }
 
@@ -189,13 +224,20 @@ const server = http.createServer(async (req, res) => {
       if (!sn || !sku) {
         return sendJson(res, 400, { ok: false, error: '缺少采购单号或 SKU' });
       }
-      if (body.stage !== undefined && !(body.stage in STAGE_LABELS)) {
+      if (body.stage !== undefined && !Object.hasOwn(STAGE_LABELS,body.stage)) {
         return sendJson(res, 400, { ok: false, error: '无效的物流状态值' });
       }
 
+      const order = loadDb().cache.orders.find(o=>o.sn===sn && o.sku.toUpperCase()===sku.toUpperCase());
+      if (!order || order.missingSince) return sendJson(res,409,{error:'请先核对订单来源'});
+      if ((loadDb().poTrack[order.key]?.updatedAt||'')!==body.expected)
+        return sendJson(res,409,{error:'该明细已变动，请刷新核对后重试'});
+      if ((body.eta && !validDay(body.eta)) || body.arrivedAt && (!validDay(body.arrivedAt)||body.arrivedAt>cnDay()))
+        return sendJson(res,400,{error:'请检查预计日期和实际入库日'});
       const resUpd = updatePoTrack({
         sn,
         sku,
+        acknowledge: body.acknowledge===true,
         stage: body.stage,
         eta: body.eta,
         arrivedAt: body.arrivedAt,
@@ -225,7 +267,7 @@ const server = http.createServer(async (req, res) => {
       const todayMs = new Date(today + 'T00:00:00Z').getTime();
 
       const orders = (payload.orders || []).filter((o) => {
-        if (o.stage === 'closed') return false;
+        if (o.missingSince || o.stage === 'closed') return false;
         if (!includeOver90 && o.orderDate) {
           const age = Math.round((todayMs - new Date(o.orderDate + 'T00:00:00Z').getTime()) / 86400000);
           if (age > 90) return false;
@@ -263,7 +305,7 @@ const server = http.createServer(async (req, res) => {
       const findCol = (re) => headers.findIndex((h) => re.test(String(h || '').trim()));
       const snCol = findCol(/采购单号|单号|order_sn|^po$/i);
       const skuCol = findCol(/^sku$|商品sku|货号/i);
-      const supCol = findCol(/供应商|工厂|厂家|supplier/i);
+      const supCol = findCol(/供应商|^工厂$|厂家|supplier/i);
       const stageCol = findCol(/物流.*状态|跟进状态|状况|状态|stage/i);
       const etaCol = findCol(/预计到货|到货时间|到货日|交期|eta/i);
       const noteCol = findCol(/备注|说明|物流单号|note|remark/i);
@@ -302,6 +344,10 @@ const server = http.createServer(async (req, res) => {
           ? (byExact.has(`${snUp}_${sku.toUpperCase()}`) ? [byExact.get(`${snUp}_${sku.toUpperCase()}`)] : [])
           : (bySn.get(snUp) || []);
 
+        if (targets.length>1 || targets.some(o=>o.missingSince)) {
+          errors.push({rowNo,sn,sku,reason:'订单已失联或存在多条明细，请填写完整 SKU 并核对'});
+          return;
+        }
         if (!targets.length) {
           errors.push({ rowNo, sn, sku, reason: sku ? '未找到该采购单号+SKU（可能已全部到货或单号有误）' : '未找到该未到货采购单号' });
           return;
@@ -357,8 +403,12 @@ const server = http.createServer(async (req, res) => {
         }
       });
 
-      if (!dryRun) {
-        for (const item of planned) {
+      if (new Set(planned.map(i=>JSON.stringify([i.sn,i.sku]))).size!==planned.length)
+        return sendJson(res,400,{error:'文件中有重复订单明细，请合并后再导入'});
+      if (!dryRun && body.revision!==loadDb().revision) return sendJson(res,409,{error:'数据已变动，请重新预览'});
+      if (!dryRun && planned.length) {
+        backup('import');
+        batch(()=>{for (const item of planned) {
           updatePoTrack({
             sn: item.sn,
             sku: item.sku,
@@ -368,12 +418,13 @@ const server = http.createServer(async (req, res) => {
             note: item.patch.note,
             actor: `${session.name}(Excel导入)`,
           });
-        }
+        }});
       }
 
       return sendJson(res, 200, {
         ok: true,
         dryRun,
+        revision:loadDb().revision,
         totalRows: rows.length,
         willUpdateCount: planned.length,
         unchangedCount,
@@ -413,6 +464,7 @@ const server = http.createServer(async (req, res) => {
       const todayMs = new Date(today + 'T00:00:00Z').getTime();
 
       const filtered = (payload.orders || []).filter((o) => {
+        if (o.missingSince) return false;
         const isRecentLx = includeRecentLxArrived && Boolean(o.recentLxArrived);
         const isStageEligible = o.stage === 'shipped_cn' || o.stage === 'arrived';
         if (!isStageEligible && !isRecentLx) return false;
@@ -428,7 +480,7 @@ const server = http.createServer(async (req, res) => {
             if (age > 90) return false;
           }
           if (hideTail && o.qty > 0 && o.wait <= 10 && (o.arrived / o.qty) >= 0.9) return false;
-          if (onlyTodayUpdated && !(o.updatedAt && o.updatedAt.slice(0, 10) === today)) return false;
+          if (onlyTodayUpdated && !(o.updatedAt && cnDay(Date.parse(o.updatedAt)) === today)) return false;
         }
         return true;
       });
@@ -471,26 +523,26 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         auditLog: (db.auditLog || []).slice(0, 120),
-        pushHistory: (db.pushHistory || []).slice(0, 80),
+        pushHistory: session.canEdit ? (db.pushHistory || []).slice(0,80) : [],
       });
     }
 
     // 9. Healthcheck
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, version: '1.0', feishu: isFeishuConfigured() });
+      return sendJson(res, 200, { ok: true, version: '2.0.0' });
     }
 
     sendJson(res, 404, { ok: false, error: 'Not Found' });
   } catch (err) {
     console.error('[HTTP Error]', pathname, err.message);
-    sendJson(res, 500, { ok: false, error: err.message || 'Internal Server Error' });
+    sendJson(res, 500, { ok: false, error: CLOUD?'操作未完成，请核对文件或联系管理员':err.message });
   }
 });
 
 server.listen(PORT, HOST, async () => {
-  const lans = getLanAddresses();
+  const lans = CLOUD ? [] : getLanAddresses();
   console.log('============================================================');
-  console.log('  Goose Procurement Logistics Board v1.0 (LAN Collaborative)');
+  console.log('  Goose Procurement Logistics Board v2.0.0');
   console.log('============================================================');
   console.log(`  Local URL : http://localhost:${PORT}`);
   if (lans.length) {
@@ -503,19 +555,26 @@ server.listen(PORT, HOST, async () => {
   console.log('  Price Mask: STRICTLY HIDDEN (zero price/cost fields exposed)');
   console.log('============================================================');
 
-  // Initial background sync on startup
-  if (syncService.client.isConfigured()) {
-    syncService.syncPurchaseOrders({ force: false, triggerPush: true }).then((r) => {
-      console.log('[Startup Sync]', JSON.stringify(r));
-    });
+  let retryAt=0;
+  async function maintain() {
+    try {
+      if (syncService.backupDay!==cnDay()) {
+        try {
+          backup();
+          syncService.backupDay=cnDay();
+          syncService.backupFailed=false;
+        } catch(e) { syncService.backupFailed=true; console.error('备份失败',e.message); }
+      }
+      await flushOutbox();
+      if (!syncService.client.isConfigured() || syncService.syncing || Date.now()<retryAt) return;
+      if (Date.now()-loadDb().cache.poFetchedAtMs<SYNC_MINUTES*60000) return;
+      retryAt=Date.now()+120000;
+      const result=await syncService.syncPurchaseOrders({force:true});
+      console.log('[Sync]',JSON.stringify(result));
+    } catch(e) { console.error('[maintenance]',e.message); }
   }
-
-  // Periodic background sync + Feishu arrival auto-push
-  setInterval(() => {
-    if (syncService.client.isConfigured()) {
-      syncService.syncPurchaseOrders({ force: true, triggerPush: true }).then((r) => {
-        console.log('[Scheduled Sync]', new Date().toLocaleTimeString('zh-CN', { hour12: false }), JSON.stringify(r));
-      });
-    }
-  }, SYNC_MINUTES * 60 * 1000);
+  maintain();
+  setInterval(maintain,60000);
 });
+
+for (const sig of ['SIGTERM','SIGINT']) process.once(sig,()=>server.close(()=>{closeDatabase();process.exit(0)}));

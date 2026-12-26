@@ -6,3 +6,7 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+*.sqlite*
+*.pre-v2-*
+backups/
+.codex/

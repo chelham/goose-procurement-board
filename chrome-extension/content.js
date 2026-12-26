@@ -83,6 +83,7 @@
     if (pushBtnEl) { pushBtnEl.disabled = true; pushBtnEl.textContent = '同步中...'; }
     setPillStatus('正在推送 ' + latestRows.length + ' 条到采购看板...', '#1D4ED8');
 
+    const sentSig=latestSig;
     chrome.runtime.sendMessage(
       { type: 'PUSH_RECORDS', rows: latestRows, fieldNames: latestFields, reason: reason, tableUrl: location.href },
       function (resp) {
@@ -95,7 +96,11 @@
           setPillStatus('同步失败：' + (resp.error || '请检查看板地址与口令'), '#B42318');
           return;
         }
-        lastAutoPushedSig = latestSig;
+        lastAutoPushedSig = sentSig;
+        if (resp.unmatched) {
+          setPillStatus('已更新 '+resp.updated+' 笔 · '+resp.unmatched+' 条待核对，请打开插件', '#B54708');
+          return;
+        }
         const clk = new Date().toLocaleTimeString('zh-CN', { hour12: false }).slice(0, 5);
         if (resp.updated > 0) {
           setPillStatus('✅ ' + clk + ' 已更新 ' + resp.updated + ' 笔（匹配 ' + resp.matched + '）', '#067647');

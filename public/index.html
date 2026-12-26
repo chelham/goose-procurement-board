@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script>if (matchMedia('(max-width: 800px)').matches && !location.search.includes('desktop')) location.replace('/mobile');</script>
   <title>采购物流跟进看板 · 公司内部协同（隐藏价格 · 飞书到货推送）</title>
   <style>
     :root {
@@ -443,12 +444,7 @@
     }
     function stageMeta(id) { return PO_STAGES.find(function (s) { return s.id === id; }) || PO_STAGES[0]; }
     function fmtShortTime(iso) {
-      if (!iso) return '';
-      try {
-        const d = new Date(iso);
-        if (isNaN(d.getTime())) return '';
-        return String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-      } catch (e) { return ''; }
+      return isoToCnFull(iso).slice(5);
     }
     function isTodayIso(iso) {
       if (!iso) return false;
@@ -537,6 +533,7 @@
     }
 
     function buildRowHtml(o, editable) {
+      if (o.missingSince) editable=false;
       const waitCls = o.waitDays >= 30 ? 'tag-dg' : o.waitDays >= 15 ? 'tag-wn' : 'tag-n';
       const pctArr = o.qty > 0 ? Math.min(100, Math.round(o.arrived / o.qty * 100)) : 0;
       const isClosed = o.stage === 'closed';
@@ -641,7 +638,11 @@
       return '<tr data-po-key="' + esc(o.key || (o.sn + '_' + o.sku.toUpperCase())) + '" style="' + rowBg + '">'
         + '<td class="tnum" style="min-width:195px;white-space:nowrap"><div class="row-w" style="gap:5px"><span class="b" style="font-size:13.5px">' + esc(o.orderDate || '-') + '</span>' + dateBadgeHtml + supplierHtml + '</div>'
         + '<div class="sub" style="margin-top:3px;font-family:monospace;font-size:11px">' + esc(o.sn) + ' · ' + esc(o.wh) + (o.buyer ? (' · ' + esc(o.buyer)) : '') + '</div>'
-        + poUpdateLine + '</td>'
+        + poUpdateLine
+        + (o.missingSince ? '<span class="tag tag-dg">领星未返回 · 待核对</span>' : '')
+        + (o.review ? '<div class="td">'+esc(o.review)+(editable ? '<button class="btn btn-sm" onclick="savePo(\''+jsq(o.sn)+'\',\''+jsq(o.sku)+'\',{acknowledge:true})">已核对</button>' : '')+'</div>' : '')
+        + (editable && o.supplierInherited ? '<button class="btn btn-sm" onclick="savePo(\''+jsq(o.sn)+'\',\''+jsq(o.sku)+'\',{supplier:this.closest(&quot;td&quot;).querySelector(&quot;select&quot;).value})">确认推断工厂</button>' : '')
+        + '</td>'
         + '<td style="min-width:265px"><div class="row-w" style="flex-wrap:nowrap;gap:9px">' + thumb
         + '<div style="min-width:0"><div class="b" style="font-size:12.5px">' + esc(o.code) + ' <span class="sub" style="font-weight:500">' + esc(o.sku) + '</span></div>'
         + '<div class="sub" style="font-size:11px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(o.cnName || o.seasonName) + '</div>'
@@ -688,11 +689,12 @@
       const editable = canEditNow();
       const syncTxt = BOARD.lastSyncAt ? ('上次领星同步：' + fmtShortTime(BOARD.lastSyncAt)) : '尚未同步领星';
       const feishuTag = BOARD.feishuConfigured
-        ? '<span class="tag tag-ok">📨 飞书推送已连通</span>'
+        ? '<span class="tag tag-ok">📨 飞书已配置</span>'
         : '<span class="tag tag-n">📨 飞书未配置</span>';
       topSub.textContent = syncTxt + ' · 默认按「下单时间从早到晚」排序 · 默认隐藏 >90 天老单、尾差单与已结单';
 
       const readyPushCnt = (BOARD.orders || []).filter(function (o) {
+        if (o.missingSince) return false;
         if (isPushOrderRecentLx(o)) return true;
         if (o.stage !== 'shipped_cn' && o.stage !== 'arrived') return false;
         const ageRaw = diffDaysYMD(o.orderDate);
@@ -722,9 +724,18 @@
           + '<button class="btn btn-sm btn-p" onclick="openLoginModal(\'buyer\')">🔑 采购登录</button>';
       }
 
+      if (!EMBEDDED_DATA) {
+        topAct.insertAdjacentHTML('afterbegin','<a href="/mobile" class="btn btn-sm btn-soft">异常 · 工厂 · 时间轴</a>');
+        if (!editable) topAct.insertAdjacentHTML('beforeend','<button class="btn btn-sm" onclick="logoutBuyer()">退出</button>');
+        const warnings = [BOARD.lastError, !BOARD.configured && '未配置领星',BOARD.backupFailed && '备份失败',
+          BOARD.missing && ('领星未返回 '+BOARD.missing+' 条明细'),BOARD.pendingPush && (BOARD.pendingPush+' 条通知待发')].filter(Boolean);
+        topSub.style.color=warnings.length?'#b42318':'';
+        if (warnings.length) topSub.textContent=syncTxt+' · '+warnings.join(' · ');
+        if (editable && BOARD.pendingPush) topAct.insertAdjacentHTML('beforeend','<button class="btn btn-sm" onclick="retryPush()">补发通知</button>');
+      }
       // Enrich all orders and strictly separate active pending orders from 已结单 (closed)
       const allOrders = (BOARD.orders || []).map(enrichOrder);
-      const activeAll = allOrders.filter(function (o) { return o.stage !== 'closed'; });
+      const activeAll = allOrders.filter(function (o) { return !o.missingSince && o.stage !== 'closed'; });
       const closedAll = allOrders.filter(function (o) { return o.stage === 'closed'; });
 
       const over90Cnt = activeAll.filter(function (o) { return o.isOver90; }).length;
@@ -827,7 +838,7 @@
             + '<div class="stat-box"><div class="l">🚚 待发货 / 已发国内仓</div><div class="v tnum tt">' + readyOrShip + '<span class="sub"> 单</span></div><div class="sub">含今天标记发仓/待发货订单</div></div>'
             + '<div class="stat-box"><div class="l">📅 已设预计到货</div><div class="v tnum"><span class="tok">' + etaSet + '</span><span class="sub"> / ' + fil.length + ' 单</span></div><div class="sub">' + (arrTimeSet > 0 ? ('含 ' + arrTimeSet + ' 单已记录入库时间') : '包含手动修改与飞书同步更新') + '</div></div>')
           : isAllView
-            ? ('<div class="stat-box"><div class="l">📊 全部采购单总览</div><div class="v tnum">' + fil.length + '<span class="sub"> 单</span></div><div class="sub">未到货 ' + filPendingCnt + ' 单 · 已到货/结单 ' + filClosedCnt + ' 单（' + skuSet.size + ' 款）</div></div>'
+            ? ('<div class="stat-box"><div class="l">📊 全部采购明细</div><div class="v tnum">' + fil.length + '<span class="sub"> 单</span></div><div class="sub">未到货 ' + filPendingCnt + ' 单 · 已到货/结单 ' + filClosedCnt + ' 单（' + skuSet.size + ' 款）</div></div>'
               + '<div class="stat-box"><div class="l">✅ 累计已到货件数</div><div class="v tnum tok">' + tArr.toLocaleString('en-US') + '<span class="sub"> 件</span></div><div class="sub">原采购 ' + tQty.toLocaleString('en-US') + ' 件 · 总到货率 ' + arrPctAll + '%</div></div>'
               + '<div class="stat-box"><div class="l">🏭 剩余待到货件数</div><div class="v tnum tw">' + tWait.toLocaleString('en-US') + '<span class="sub"> 件</span></div><div class="sub">涉及未到货 ' + filPendingCnt + ' 单（超15天 ' + over15 + ' 单）</div></div>'
               + '<div class="stat-box"><div class="l">📦 已记录入库时间</div><div class="v tnum tt">' + arrTimeSet + '<span class="sub"> 单</span></div><div class="sub">按领星大批货入库时间自动保存</div></div>'
@@ -838,7 +849,7 @@
                 + '<div class="stat-box"><div class="l">📦 已记录入库时间</div><div class="v tnum tt">' + arrTimeSet + '<span class="sub"> / ' + fil.length + ' 单</span></div><div class="sub">按领星大批货入库时间自动保存</div></div>'
                 + '<div class="stat-box"><div class="l">🔹 尾差/实到&lt;5件</div><div class="v tnum">' + (fil.length - fullArrCnt) + '<span class="sub"> 单</span></div><div class="sub">含尾差自动结单与手动结单</div></div>'
                 + '<div class="stat-box"><div class="l">📋 当前未到货池</div><div class="v tnum tw">' + basePool.length + '<span class="sub"> 单</span></div><div class="sub">已结单默认不在未到货面板显示</div></div>')
-              : ('<div class="stat-box"><div class="l">📋 未到货采购单</div><div class="v tnum">' + fil.length + '<span class="sub"> 单</span></div><div class="sub">涉及 ' + skuSet.size + ' 款（已藏&gt;90天:' + (S.showOver90 ? 0 : over90Cnt) + ' · 已结单:' + closedPool.length + '）</div></div>'
+              : ('<div class="stat-box"><div class="l">📋 未到货明细</div><div class="v tnum">' + fil.length + '<span class="sub"> 单</span></div><div class="sub">涉及 ' + skuSet.size + ' 款（已藏&gt;90天:' + (S.showOver90 ? 0 : over90Cnt) + ' · 已结单:' + closedPool.length + '）</div></div>'
                 + '<div class="stat-box"><div class="l">🏭 待到货总件数</div><div class="v tnum tw">' + tWait.toLocaleString('en-US') + '<span class="sub"> 件</span></div><div class="sub">已到 ' + tArr.toLocaleString('en-US') + ' / 原采购 ' + tQty.toLocaleString('en-US') + '</div></div>'
                 + '<div class="stat-box"><div class="l">⏱️ 下单超 15 天未到</div><div class="v tnum ' + (over15 > 0 ? 'td' : 'tok') + '">' + over15 + '<span class="sub"> 单</span></div><div class="sub">优先催促工厂交期</div></div>'
                 + '<div class="stat-box"><div class="l">🚚 待发货 / 已发国内仓</div><div class="v tnum tt">' + readyOrShip + '<span class="sub"> 单</span></div><div class="sub">即将入库可准备发FBA</div></div>'
@@ -1210,15 +1221,22 @@
     }
 
     // ==================== API & ACTIONS ====================
+    async function retryPush(){
+      const r=await fetch('/api/retry',{method:'POST'});
+      const j=await r.json();
+      toast(r.ok?'尚待推送 '+j.pending+' 条':j.error);
+      await loadBoard(true);
+    }
     async function loadBoard(silent) {
       if (EMBEDDED_DATA) { BOARD = EMBEDDED_DATA; render(); return; }
       try {
         const res = await fetch('/api/board');
         const json = await res.json();
+        if (!res.ok) throw Error(json.error);
         BOARD = json;
         render();
       } catch (err) {
-        if (!silent) toast('加载失败：' + err.message);
+        document.getElementById('topSub').textContent='连接中断，当前数据可能已过期'; if (!silent) toast('加载失败：' + err.message);
       }
     }
 
@@ -1226,6 +1244,7 @@
       // Optimistic local update for snappy UX (in-place patch so page NEVER jumps!)
       const rowKey = sn + '_' + sku.toUpperCase();
       const target = (BOARD && BOARD.orders || []).find(function (o) { return o.sn === sn && o.sku.toUpperCase() === sku.toUpperCase(); });
+      const expected=target?.updatedAt||'';
       if (target) {
         if (patch.stage !== undefined) {
           target.stage = patch.stage;
@@ -1264,7 +1283,7 @@
         const res = await fetch('/api/po/update', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(Object.assign({ sn: sn, sku: sku }, patch)),
+          body: JSON.stringify(Object.assign({ sn: sn, sku: sku, expected }, patch)),
         });
         const json = await res.json();
         if (!res.ok || !json.ok) {
@@ -1272,7 +1291,8 @@
           loadBoard(true);
           return;
         }
-        if (patch.supplier !== undefined) {
+        if (target && json.record) target.updatedAt=json.record.updatedAt||'';
+        if (patch.supplier !== undefined || patch.acknowledge) {
           loadBoard(true);
         }
         toast(patch.stage === 'closed'
@@ -1281,7 +1301,7 @@
             ? ('✓ 已永久保存实际入库时间：' + sn + ' -> ' + (patch.arrivedAt || '已清空'))
             : ('✓ 已保存：' + sn + '（全部改完后点右上角「推已发/已到飞书」）'));
       } catch (err) {
-        toast('网络异常：' + err.message);
+        toast('网络异常，尚未确认保存：' + err.message); loadBoard(true);
       }
     }
 
@@ -1350,6 +1370,7 @@
     function getPushCandidateOrders() {
       const today = todayStr();
       return (BOARD && BOARD.orders || []).filter(function (o) {
+        if (o.missingSince) return false;
         const isRecentLx = S.pushIncludeRecentLx && isPushOrderRecentLx(o);
         if (isRecentLx) return true;
         if (o.stage !== 'shipped_cn' && o.stage !== 'arrived') return false;
@@ -1584,7 +1605,7 @@
     }
     async function logoutBuyer() {
       await fetch('/api/auth/logout', { method: 'POST' });
-      toast('已切换回全员只读模式');
+      toast('已退出');
       await loadBoard(true);
     }
 
@@ -1720,7 +1741,7 @@
         const res = await fetch('/api/po/import', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filename: IMP.fileName, contentBase64: IMP.contentBase64, dryRun: false }),
+          body: JSON.stringify({ filename: IMP.fileName, contentBase64: IMP.contentBase64, revision: IMP.preview.revision, dryRun: false }),
         });
         const json = await res.json();
         if (!res.ok || !json.ok) throw new Error(json.error || ('HTTP ' + res.status));

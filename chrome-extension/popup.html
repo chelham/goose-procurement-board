@@ -92,11 +92,11 @@
     </div>
     <div>
       <label class="lbl" for="boardUrl">采购看板网址（本机或局域网 IP）</label>
-      <input id="boardUrl" type="text" placeholder="http://localhost:3500 或 http://192.168.x.x:3500" />
+      <input id="boardUrl" type="text" placeholder="http://localhost:3500 或 https://采购域名" />
     </div>
     <div>
-      <label class="lbl" for="passcode">采购编辑口令（与 .env 中 BUYER_PASSCODE 一致）</label>
-      <input id="passcode" type="password" placeholder="默认 8888" />
+      <label class="lbl" for="passcode">采购编辑口令（与 .env 中 BUYER_TOKENS 一致）</label>
+      <input id="passcode" type="password" placeholder="采购员个人口令" />
     </div>
     <label class="chk">
       <input id="autoPush" type="checkbox" checked />

@@ -1,6 +1,6 @@
 const DEFAULT_CFG = {
   boardUrl: 'http://localhost:3500',
-  passcode: '8888',
+  passcode: '',
   autoPush: true,
 };
 
@@ -23,11 +23,21 @@ async function getConfig() {
   });
 }
 
+function checkAddress(raw) {
+  try {
+    const u=new URL(raw);
+    if (u.origin!==raw || u.username || u.password) return false;
+    return u.protocol==='https:' || (u.protocol==='http:' && /^(localhost$|127\.0\.0\.1$|(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$)/.test(u.hostname));
+  } catch { return false; }
+}
+
 async function pingBoard(customCfg) {
   const cfg = customCfg || (await getConfig());
+  if (!checkAddress(cfg.boardUrl)) return {ok:false,error:'仅支持 HTTPS 域名、局域网或本机地址'};
   const url = `${cfg.boardUrl}/api/po/bitable-sync/ping`;
   try {
     const res = await fetch(url, {
+      redirect:'error',signal:AbortSignal.timeout(30000),
       method: 'GET',
       headers: { 'X-Buyer-Passcode': cfg.passcode },
     });
@@ -49,9 +59,11 @@ async function pushRecordsToBoard(rows, sourceLabel = '飞书多维表格') {
   if (!Array.isArray(rows) || !rows.length) {
     return { ok: false, error: '没有可同步的采购单记录' };
   }
+  if (!checkAddress(cfg.boardUrl)) return {ok:false,error:'仅支持 HTTPS 域名、局域网或本机地址'};
   const url = `${cfg.boardUrl}/api/po/bitable-sync`;
   try {
     const res = await fetch(url, {
+      redirect:'error',signal:AbortSignal.timeout(30000),
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -80,6 +92,7 @@ async function pushRecordsToBoard(rows, sourceLabel = '飞书多维表格') {
       updated: json.updated || 0,
       unchanged: json.unchanged || 0,
       unmatched: json.unmatched || 0,
+      unmatchedSamples: json.unmatchedSamples || [],
       updatedItems: json.updatedItems || [],
       time: new Date().toISOString(),
     };

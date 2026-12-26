@@ -27,6 +27,7 @@ async function postToFeishu(body, meta) {
   const payload = { ...buildSignPayload(), ...body };
   try {
     const res = await fetch(url, {
+      signal: AbortSignal.timeout(12000),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -38,7 +39,7 @@ async function postToFeishu(body, meta) {
     } catch {
       // plain text
     }
-    const ok = res.ok && (!json || json.code === 0 || json.StatusCode === 0);
+    const ok = res.ok && (json?.code === 0 || json?.StatusCode === 0);
     const detail = ok ? '推送成功' : `HTTP ${res.status}: ${text.slice(0, 160)}`;
     appendPushLog({ type: meta.type, title: meta.title, ok, detail });
     return { ok, detail };
@@ -115,7 +116,7 @@ export async function sendStatusSummaryCard({ orders = [], actor = '采购员', 
   if (overdueEta.length > 0) {
     const ovLines = overdueEta.slice(0, 10).map((o) => {
       const owner = o.principal && o.principal !== '未分配' ? `｜${o.principal}` : '';
-      return `• **${o.code}** \`${o.sku}\`｜待入 **${o.wait}** 件｜原预计 **${o.eta}**（已超期）${owner}${o.note ? `｜${o.note}` : ''}`;
+      return `• **${o.code}** \`${o.sku}\`｜待入 **${o.wait}** 件｜原预计 **${o.eta}**（已超期）${owner} `;
     });
     elements.push({ tag: 'hr' });
     elements.push({
@@ -137,7 +138,7 @@ export async function sendStatusSummaryCard({ orders = [], actor = '采购员', 
         return `• **${o.code}** \`${o.sku}\`（\`${o.sn}\` · ${od}下单）｜实到 **${o.arrived}**/${o.qty}件（${remTxt}）${arrT ? `｜入库 **${arrT}**` : ''}${owner}`;
       }
       const eta = o.eta ? `｜预计 **${o.eta.slice(5)}**` : '';
-      const note = o.note ? `｜${o.note}` : '';
+      const note = '';
       return `• **${o.code}** \`${o.sku}\`（\`${o.sn}\` · ${od}下单）｜**${o.wait}**/${o.qty}件${eta}${owner}${note}`;
     });
     if (list.length > g.maxLines) {

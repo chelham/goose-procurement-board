@@ -22,12 +22,15 @@ function renderLastResult(r) {
   if (!r || !r.time) { box.style.display = 'none'; return; }
   box.style.display = 'flex';
   if (!r.ok) {
-    box.innerHTML = `<div style="color:#B42318"><b>${fmtClock(r.time)} 同步失败：</b>${r.error || ''}</div>`;
+    box.textContent='同步失败 '+(r.error||'');
     return;
   }
-  const head = `<div><b>${fmtClock(r.time)} 同步成功：</b>收到 ${r.totalReceived} 条 · 匹配 ${r.matched} · <b style="color:#067647">更新 ${r.updated} 笔</b> · 无变化 ${r.unchanged}</div>`;
-  const lines = (r.updatedItems || []).slice(0, 6).map((it) => `<div>• ${it.sn} ${it.sku}：${it.diff}</div>`).join('');
-  box.innerHTML = head + lines;
+  box.textContent = '匹配 '+r.matched+' · 更新 '+r.updated+' · 待核对 '+r.unmatched;
+  for (const i of [...(r.unmatchedSamples||[]),...(r.updatedItems||[])].slice(0,8)) {
+    const row = document.createElement('div');
+    row.textContent = [i.sn,i.sku,i.reason||i.diff].join(' ');
+    box.append(row);
+  }
 }
 
 function saveSettings() {
@@ -167,7 +170,7 @@ function fallbackLoadCachedCapture(isFeishuTab) {
 
 document.addEventListener('DOMContentLoaded', () => {
   chrome.storage.local.get(
-    { boardUrl: 'http://localhost:3500', passcode: '8888', autoPush: true, lastSyncResult: null },
+    { boardUrl: 'http://localhost:3500', passcode: '', autoPush: true, lastSyncResult: null },
     (cfg) => {
       $('boardUrl').value = cfg.boardUrl || 'http://localhost:3500';
       $('passcode').value = cfg.passcode || '';
@@ -180,8 +183,13 @@ document.addEventListener('DOMContentLoaded', () => {
     $(id).addEventListener('change', saveSettings);
   });
 
-  $('btnPing').addEventListener('click', () => {
+  $('btnPing').addEventListener('click', async () => {
     const cfg = saveSettings();
+    try {
+      const url=new URL(cfg.boardUrl);
+      if (!(await chrome.permissions.request({origins:[url.protocol+'//'+url.hostname+'/*']})))
+        return showFeedback('未授权此站点',true);
+    } catch { return showFeedback('请检查地址并允许访问目标站点',true); }
     $('btnPing').disabled = true;
     $('btnPing').textContent = '测试中...';
     chrome.runtime.sendMessage({ type: 'PING_BOARD', cfg }, (res) => {
@@ -190,7 +198,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!res || !res.ok) {
         showFeedback(res?.error || '连接失败', true);
       } else if (!res.authOk) {
-        showFeedback('已连通看板，但采购编辑口令不正确，请核对 .env 中的 BUYER_PASSCODE', true);
+        showFeedback('已连通看板，但采购编辑口令不正确，请核对 .env 中的 BUYER_TOKENS', true);
       } else {
         showFeedback(`✅ 连通成功！口令验证通过，看板当前共有 ${res.cachedOrders} 笔采购单`, false);
       }

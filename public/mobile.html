@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f6f3">
+<title>鹅服采购 · 进度看板</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f3;color:#182f31;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+:root{--accent:#006e62;--line:#dde5df;--muted:#607471}
+button,input,select,a{font:inherit;color:inherit;min-width:0;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+a{text-decoration:none}button{padding:0}button:active{opacity:.7}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #00a580}
+[hidden]{display:none!important}svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
+main{max-width:960px;margin:auto;padding:calc(14px + env(safe-area-inset-top)) 16px calc(105px + env(safe-area-inset-bottom))}
+.row,header,nav,.metrics,.field,.tabs{display:flex;align-items:center}.row>*+*,.field>*+*{margin-left:10px}.tabs>*+*{margin-left:18px}.row>div{min-width:0}header,.spread{justify-content:space-between}
+header{margin-bottom:16px}header b{font-size:17px;letter-spacing:.3px}.logo{width:39px;height:39px;border-radius:13px;color:white;background:#006d60;display:grid;place-items:center}.logo svg{width:30px;height:30px}
+small,.muted,.hint{font-size:12px;color:var(--muted)}.hint{margin:10px 0;line-height:1.7}
+.icon{display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;width:40px;height:40px;background:white}
+h1,h2,h3,p{margin:0}h1{font-size:23px;margin:16px 0 8px;letter-spacing:-.5px}h2{font-size:17px;margin:18px 0 10px}h3{font-size:15px}
+.panel,.card,.field,.filters select,dialog{border:1px solid var(--line);border-radius:17px;background:white}
+.panel{padding:16px;margin:12px 0}.metrics{padding:16px 4px;border-radius:18px;background:#084e47;color:white;gap:0;margin-bottom:16px}
+.metrics div{flex:1;text-align:center;border-right:1px solid #ffffff29}.metrics div:last-child{border:0}.metrics small{color:#c1e5de;display:block}.metrics b{font-size:clamp(19px,5.8vw,27px);font-weight:600;display:block;margin-top:2px;letter-spacing:-.5px}
+.field{padding:0 12px;height:45px;border-radius:13px;color:var(--muted)}input{width:100%;height:43px;outline:none;font-size:16px;color:#183d39}
+.filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:9px 0 12px}
+.filters select{height:40px;padding:0 7px;font-size:13px;border-radius:11px;text-overflow:ellipsis}
+.tabs{border-bottom:1px solid var(--line);margin-bottom:13px}.tabs button{padding:8px 1px 10px;color:var(--muted);border-bottom:2px solid transparent}
+.tabs .on{font-weight:650;color:var(--accent);border-color:var(--accent)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:11px}.card{padding:14px;text-align:left;width:100%;display:block;overflow-wrap:anywhere;box-shadow:0 2px 4px #1b433805}
+.badge{border-radius:7px;padding:3px 8px;background:#e4f5ef;color:#006854;font-size:12px;flex:none}
+.photo{width:55px;height:55px;border-radius:11px;object-fit:cover;display:grid;place-items:center;background:#f0f4f0;color:#53736c;flex:none;overflow:hidden}
+.photo img{width:100%;height:100%;object-fit:cover}.title{font-size:16px;line-height:1.42;font-weight:620;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.product{margin:12px 0 14px}.product small{display:block;margin-top:3px}.num{font-weight:650;font-size:16px}
+.bar{height:5px;border-radius:10px;overflow:hidden;background:#eaf0ed;margin:8px 0 11px}.bar i{display:block;height:100%;background:#159982}
+.tags .badge{margin:2px}.tags{display:flex;flex-wrap:wrap;margin-top:10px}.warn,#error{color:#ac450f;background:#fff1e4}
+#error{padding:10px 12px;border-radius:10px;margin:10px 0}#error:empty{display:none}.red{color:#b64215}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fffffff5;backdrop-filter:blur(20px);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom));justify-content:center;gap:0}
+nav button{color:#607471;flex:1;max-width:200px;display:grid;justify-items:center;gap:3px;font-size:12px;min-height:51px;align-content:center}
+nav button.on{color:#00695d;font-weight:650}nav button.on svg{stroke-width:2.4}
+.action{display:block;width:100%;padding:12px 5px;border-radius:12px;background:var(--accent);color:white;text-align:center;margin:12px 0 0}
+.soft{background:#e1eee9;color:#12534d}.detail{display:flex;justify-content:space-between;gap:15px;padding:11px 0;border-bottom:1px solid #edf0ec;overflow-wrap:anywhere}.detail span{color:var(--muted);flex:none}.detail b{font-weight:550;text-align:right}
+dialog{width:min(94%,530px);color:inherit;padding:0 18px 20px;max-height:86vh;max-height:86dvh;overscroll-behavior:contain;overflow-wrap:anywhere}
+dialog::backdrop{background:#09282373}dialog header{position:sticky;top:0;background:white;padding:12px 0;margin:0}
+.event{border-left:2px solid #d5e6df;padding:0 0 18px 15px;margin-left:5px}.event:before{content:"";display:block;width:8px;height:8px;background:#118575;border-radius:50%;position:relative;top:13px;left:-20px}
+#login{max-width:410px;margin:12vh auto}#login input{border:1px solid var(--line);padding:8px 12px;border-radius:9px;margin-top:20px}
+@media(min-width:700px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:28px 26px 110px}.metrics{padding:22px}.card:hover{border-color:#82ad9f}h1{font-size:27px}}
+@media(max-width:360px){main{padding-left:10px;padding-right:10px}.tabs>*+*{margin-left:11px}.card{padding:11px}.filters select{padding:0 3px}.metrics b{font-size:18px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="row"><div class="logo"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M5 19q7 5 12 0c4-3-3-12 5-14 4-1 6 1 6 4l5 2-6 2c-3 1 3 10-3 15-7 6-17 1-19-9Z"/><path d="M11 23q5 4 10 0"/><circle cx="24" cy="9" r=".8" fill="white"/></svg></div>
+<div><b>鹅服采购</b><div class="muted" id="clock">正在连接看板</div></div></div>
+<button class="icon" id="reload" aria-label="刷新"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg></button></header>
+<div id="error" role="status"></div>
+<form id="login" class="panel" hidden>
+<h1>查看采购进度</h1><p class="muted">使用公司查阅口令进入只读看板</p>
+<input required type="password" autocomplete="current-password" aria-label="公司查阅口令" placeholder="查阅口令"><button class="action">进入看板</button>
+<a class="action soft" href="/?desktop">采购编辑入口</a></form>
+<section id="work" hidden>
+<div id="list">
+<div class="metrics" id="metrics"></div>
+<label class="field"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="q" aria-label="搜索采购明细" placeholder="搜索单号、SKU、品名、运营"></label>
+<div class="filters"><select id="factory" aria-label="工厂"></select><select id="season" aria-label="季节"></select><select id="status" aria-label="进度"></select></div>
+<div id="tabs" class="tabs"></div>
+<div class="row spread"><span class="hint" id="count"></span><button id="clear" style="color:#006e62;padding:8px 0">清除筛选</button></div>
+<div id="orders" class="grid"></div>
+<button id="more" class="action soft" hidden>加载更多</button>
+</div>
+<div id="other" hidden></div>
+</section></main>
+<nav hidden></nav>
+<dialog id="sheet"><header><b>明细与时间轴</b><button class="icon" aria-label="关闭" id="close">✕</button></header><div id="details"></div></dialog>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=n=>Number(n||0).toLocaleString('zh-CN');
+const local=t=>t?new Date(t).toLocaleString('sv-SE',{timeZone:'Asia/Shanghai'}).slice(0,16):'暂无记录';
+const pair=(name,val)=>'<div class="detail"><span>'+esc(name)+'</span><b>'+esc(val||'—')+'</b></div>';
+const paths=['M5 4h14v17H5zM9 2h6v4H9zM9 11h6M9 16h4','M12 3 2 21h20ZM12 9v5m0 3v.2','M3 21V5h4v8l7-5v5l7-5v13ZM7 17h1m4 0h1m4 0h1','M2 12h5l3-8 4 16 3-8h5'];
+let tab='open', offset=0, data, seq=0, timer;
+const fields=['factory','season','status','q'];
+function lock(){
+  ++seq;data=null;$('#sheet').close();$('#details').replaceChildren();
+  $('#work').hidden=$('nav').hidden=true;$('#login').hidden=false;
+  $('#orders').replaceChildren();$('#other').replaceChildren();$('#clock').textContent='公司内部 · 只读';
+}
+async function request(url,options){
+  const r=await fetch(url,options);
+  const result=await r.json();
+  if(r.status===401 && result.locked){lock();return null}
+  if(!r.ok||result.error) throw Error(result.error||'暂时无法连接');
+  return result;
+}
+function select(id,label,values) {
+  const el=$('#'+id), old=el.value;
+  el.innerHTML='<option value="">'+label+'</option>'+values.map(([id,name])=>'<option value="'+esc(id)+'">'+esc(name)+'</option>').join('');
+  el.value=old;
+}
+function card(o){
+  return '<button class="card" data-key="'+esc(o.key)+'"><div class="row spread"><small>'+esc(o.sn)+' · '+esc(o.orderDate)+'</small><span class="badge">'+esc(o.stage)+'</span></div>'+
+    '<div class="row product"><span class="photo">'+(o.pic?'<img loading="lazy" alt="" src="'+esc(o.pic)+'">':esc(o.sku.slice(-4)))+'</span><div><span class="title">'+esc(o.name||o.sku)+'</span><small>'+esc(o.sku)+' · '+esc(o.supplier||'未设工厂')+(o.inherited?'（推断）':'')+'</small></div></div>'+
+    '<div class="row spread"><span>已到 <b class="num">'+fmt(o.arrived)+'</b> / '+fmt(o.qty)+'</span><span>待到 <b class="num">'+fmt(o.wait)+'</b> 件</span></div>'+
+    '<div class="bar"><i style="width:'+Math.max(0,Math.min(100,100*o.arrived/(o.qty||1)))+'%"></i></div>'+
+    '<div class="row spread"><small>'+esc(o.season)+' · '+esc(o.owner)+'</small><span>'+(o.active?'预计 '+esc(o.eta||'待定'):'到齐 '+esc(o.full||'待核对'))+'</span></div>'+
+    (o.alerts.length?'<div class="tags">'+o.alerts.map(x=>'<span class="badge warn">'+esc(x)+'</span>').join('')+'</div>':'')+'</button>';
+}
+function show(d){
+  data=d;
+  const h=d.health;
+  $('#login').hidden=true;$('#work').hidden=$('nav').hidden=false;
+  $('#clock').textContent=h.lastSyncAt?'上次同步 '+local(h.lastSyncAt).slice(5):'暂无成功同步';
+  $('#error').textContent=[h.lastError,!h.configured&&'未配置领星，正在显示本地记录',h.backupFailed&&'自动备份失败',h.pendingPush>0&&h.pendingPush+' 条通知待发送',h.missing>0&&h.missing+' 条失联明细已列入异常'].filter(Boolean).join(' · ');
+  const section=['risk','factory','system'].includes(tab)?tab:'open';
+  $('nav').innerHTML=['订单','异常','工厂','系统'].map((label,i)=>{
+    const name=['open','risk','factory','system'][i];
+    return '<button data-tab="'+name+'" class="'+(section===name?'on':'')+'"><svg viewBox="0 0 24 24"><path d="'+paths[i]+'"/></svg>'+label+'</button>';
+  }).join('');
+  const other=section==='factory'||section==='system';
+  $('#list').hidden=other;$('#other').hidden=!other;
+  if(section==='system'){
+    $('#other').innerHTML='<h1>系统运行</h1><div class="panel">'+pair('版本',h.appVersion)+pair('领星状态',h.syncing?'同步中':!h.configured?'未配置':h.lastError?'异常':h.lastSyncAt?'最近一次成功':'等待同步')+pair('最近尝试',local(h.lastAttempt))+pair('成功同步',local(h.lastSyncAt))+pair('备份校验',h.backupFailed?'失败':h.backupDay)+pair('飞书机器人',h.feishuConfigured?'已配置':'未配置')+pair('通知待发 / 需补发',h.pendingPush+' / '+h.failedPush)+'</div><p class="hint">时间均为北京时间。本页只读，采购编辑和补发请进入电脑版。</p><a class="action soft" href="/?desktop">打开电脑版</a><button class="action" id="logout">退出登录</button>';
+    return;
+  }
+  if(section==='factory'){
+    $('#other').innerHTML='<h1>工厂履约</h1><p class="hint">全库按工厂和采购单统计，仅含明确归属、领星本轮返回的明细。准时率比较首次记录的预计日期与到齐日期，缺少日期的样本不计入。至少 5 单后展示 80% 的订单能在多少天内到齐。</p><div class="grid">'+d.performance.map(g=>'<button class="card" data-supplier="'+esc(g.name)+'"><h3>'+esc(g.name)+' ›</h3>'+pair('待到数量',fmt(g.open)+' 件')+pair('有效交期样本',g.count+' 单')+pair('准时率',g.eligible?Math.round(g.onTime/g.eligible*100)+'%（'+g.onTime+'/'+g.eligible+'）':'暂无可比样本')+pair('交期 P80',g.p80==null?'样本不足':g.p80+' 天')+'</button>').join('')+'</div>'+(!d.performance.length?'<div class="panel">暂无可统计的工厂记录</div>':'');
+    return;
+  }
+  $('#metrics').innerHTML=[['未结采购单',d.orderCount],['待到件数',d.wait],['异常明细',d.risk]].map(([k,v])=>'<div><small>'+k+'</small><b>'+fmt(v)+'</b></div>').join('');
+  for(const [id,name,values] of [['factory','全部工厂',d.factories],['season','全部季节',d.seasons]]) select(id,name,values.map(x=>[x,x]));
+  select('status','全部进度',Object.entries(d.labels));
+  $('#tabs').innerHTML=Object.entries(section==='risk'?{risk:'待核对',open:'返回订单'}:{open:'未结单',done:'已结单',all:'全部明细'}).map(([k,label])=>'<button data-tab="'+k+'" class="'+(k===tab?'on':'')+'">'+label+'</button>').join('');
+  $('#count').textContent='共 '+d.count+' 条 · '+(tab==='done'?'最近到齐优先':'预计到货日优先');
+  $('#orders').innerHTML=d.rows.map(card).join('')||'<div class="panel muted">没有符合条件的明细</div>';
+  $('#more').hidden=offset+d.rows.length>=d.count;
+  $('#more').textContent='下一页';
+  $('#count').innerHTML+=(offset?'　<button id="prev">‹ 上一页</button>':'');
+}
+async function load(){
+  const id=++seq;
+  const params=new URLSearchParams({tab,offset});
+  for(const k of fields) params.set(k,$('#'+k).value);
+  try{
+    const d=await request('/api/overview?'+params);
+    if(id===seq&&d) show(d);
+  }catch(e){if(id===seq)$('#error').textContent='刷新失败，现有记录可能已过期。'+e.message}
+}
+async function detail(key,before){
+  try{
+    const d=await request('/api/overview?'+new URLSearchParams({key,before:before||''}));
+    if(!d)return;
+    const o=d.row;
+    const events=d.history.map(e=>'<div class="event"><small>'+local(e.time)+' · '+esc(e.actor)+'</small><p>'+esc(e.changes)+'</p></div>').join('');
+    const more=d.history.length===100?'<button class="action soft" data-before="'+d.history[d.history.length-1].id+'" data-order="'+esc(key)+'">更早记录</button>':'';
+    if(before){$('#details [data-before]').remove();$('#details').insertAdjacentHTML('beforeend',events+more);return}
+    $('#details').innerHTML='<h3>'+esc(o.name||o.sku)+'</h3><p class="hint">'+esc(o.sn)+' · '+esc(o.sku)+'</p>'+
+      pair('工厂',o.supplier+(o.inherited?'（推断）':''))+pair('运营 / 仓库',o.owner+' / '+o.warehouse)+pair('进度',o.stage+' · '+o.arrived+'/'+o.qty)+pair('下单日',o.orderDate)+pair('首次记录交期',o.firstEta)+pair('当前预计',o.eta)+pair('历史交期推算 P80',o.forecast)+pair('节日国内仓截止日',o.deadline)+pair('首次入库',o.firstAt)+pair('大货 / 确认入库',o.bulk)+pair('达到 90%',o.ninety)+pair('到齐',o.full)+'<h2>跟进记录</h2>'+ (events||'<small>暂无操作记录</small>')+more;
+    $('#sheet').showModal();$('#sheet').scrollTop=0;
+  }catch(e){$('#error').textContent=e.message}
+}
+function reset(){for(const k of fields)$('#'+k).value='';offset=0}
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.key)return detail(b.dataset.key);
+  if(b.dataset.before)return detail(b.dataset.order,b.dataset.before);
+  if(b.id==='close')return $('#sheet').close();
+  if(b.id==='logout'){try{await request('/api/auth/logout',{method:'POST'});location.reload()}catch{ $('#error').textContent='退出未成功，请重试' }return}
+  if(b.dataset.supplier){reset();$('#factory').value=b.dataset.supplier;tab='all'}
+  else if(b.dataset.tab){if(b.closest('nav'))reset();tab=b.dataset.tab;offset=0}
+  else if(b.id==='more')offset+=30;
+  else if(b.id==='prev')offset=Math.max(0,offset-30);
+  else if(b.id==='clear')reset();
+  else if(b.id!=='reload')return;
+  await load();window.scrollTo(0,0);
+});
+$('#login').onsubmit=async e=>{
+  e.preventDefault();
+  try{await request('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'viewer',passcode:$('#login input').value})});$('#login').reset();await load()}
+  catch(err){$('#error').textContent=err.message}
+};
+for(const k of fields) $('#'+k).oninput=()=>{offset=0;clearTimeout(timer);timer=setTimeout(load,k==='q'?260:0)};
+setInterval(()=>{if(!document.hidden&&!$('#sheet').open&&$('#login').hidden&&!document.activeElement.matches('input,select'))load()},60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#login').hidden)load()});
+load();
+</script></body></html>

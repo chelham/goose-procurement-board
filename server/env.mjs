@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(ROOT_DIR, 'data');
+
 
 export function loadEnvFile() {
   const envPath = path.join(ROOT_DIR, '.env');
@@ -28,7 +28,8 @@ export function loadEnvFile() {
 }
 
 export function getLanAddresses() {
-  const nets = os.networkInterfaces();
+  let nets;
+  try { nets = os.networkInterfaces(); } catch { return []; }
   const out = [];
   for (const name of Object.keys(nets)) {
     for (const info of nets[name] || []) {
@@ -41,3 +42,5 @@ export function getLanAddresses() {
 }
 
 loadEnvFile();
+export const DATA_DIR = path.resolve(ROOT_DIR, process.env.DATA_DIR || 'data');
+export const CLOUD = process.env.BOARD_MODE === 'cloud';
