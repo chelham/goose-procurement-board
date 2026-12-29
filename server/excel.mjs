@@ -1,3 +1,4 @@
+import {validDay} from './dates.mjs';
 import zlib from 'node:zlib';
 
 // ==================== CRC32 & MINIMAL PURE-JS ZIP WRITER / READER (ZERO DEPS) ====================
@@ -91,6 +92,8 @@ function readZipEntries(buf) {
   const cdOffset = buf.readUInt32LE(eocdPos + 16);
   const files = new Map();
   let pos = cdOffset;
+  let budget = 32 * 1024 * 1024;
+  if (entryCount>512) throw Error('工作簿文件过多');
 
   for (let i = 0; i < entryCount; i++) {
     if (pos + 46 > buf.length || buf.readUInt32LE(pos) !== 0x02014b50) break;
@@ -110,7 +113,9 @@ function readZipEntries(buf) {
     const compData = buf.subarray(dataStart, dataStart + compSize);
     let content = null;
     if (method === 0) content = compData;
-    else if (method === 8) content = zlib.inflateRawSync(compData);
+    else if (method === 8) content = zlib.inflateRawSync(compData,{maxOutputLength:Math.max(1,budget)});
+    budget -= content?.length || 0;
+    if (budget < 0) throw Error("工作簿解压后过大");
     if (content) files.set(name, content);
   }
   return files;
@@ -235,7 +240,7 @@ export function buildTemplateXlsx({ orders = [], stageLabelMap = {} }) {
 
   const guideHeaders = ['填写项', '说明与可选值'];
   const guideRows = [
-    ['定位方式', '系统优先按「采购单号 + SKU」精确匹配；如果只填「采购单号」不填 SKU，会自动批量更新该采购单下的全部未到货商品。'],
+    ['定位方式', '系统优先按「采购单号 + SKU」精确匹配；多明细订单必须填写完整 SKU。'],
     ['供应商(可改)', '可填写如：YM（米）、FK（康）、SW（吾）、XHS（鑫）、YM（云美）、YF（梵）、YBH（伊）等（留空则保持原值不变）。'],
     ['物流跟进状态(可改)', '可选填写：已下单、排单中、生产中、质检/包装、待发货、已发国内仓、已到货、已结单（留空则保持原状态不变）。'],
     ['预计到货日(可改)', '支持格式：2026-12-25、2026/12/25、12-25 或直接用 Excel 日期格式（留空保持不变，填「清空」可清除原日期）。'],
@@ -483,7 +488,11 @@ export function normalizeStageInput(raw) {
   return { empty: false, invalid: true, raw: s };
 }
 
-export function normalizeDateInput(raw, baseDate = '') {
+export function normalizeDateInput(raw, baseDate='') {
+  const r = parseDate(raw, baseDate);
+  return r.value && !validDay(r.value) ? {invalid:true,raw:String(raw)} : r;
+}
+function parseDate(raw, baseDate = '') {
   const s = String(raw == null ? '' : raw).trim();
   if (!s) return { empty: true, value: undefined };
   if (/^(清空|清除|无|-|none|clear)$/i.test(s)) return { empty: false, value: '' };
@@ -492,7 +501,7 @@ export function normalizeDateInput(raw, baseDate = '') {
   if (/^\d{5}(?:\.\d+)?$/.test(s)) {
     const num = Number(s);
     if (num >= 40000 && num <= 60000) {
-      const ms = Date.UTC(1899, 11, 30) + Math.round(num) * 86400 * 1000;
+      const ms = Date.UTC(1899, 11, 30) + Math.floor(num) * 86400 * 1000;
       return { empty: false, value: new Date(ms).toISOString().slice(0, 10) };
     }
   }
@@ -518,8 +527,9 @@ export function normalizeDateInput(raw, baseDate = '') {
   // MM-DD / MM/DD / M月D日 (use current year from baseDate)
   const md = s.match(/^(\d{1,2})[-/.月](\d{1,2})日?$/);
   if (md) {
-    const refYear = Number((baseDate || new Date().toISOString().slice(0, 10)).slice(0, 4));
+    let refYear = Number((baseDate || new Date().toISOString().slice(0, 10)).slice(0, 4));
     const m = Number(md[1]), d = Number(md[2]);
+    if (baseDate.slice(5,7)==="12" && m===1) refYear++;
     if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
       return { empty: false, value: `${refYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` };
     }

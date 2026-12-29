@@ -1,0 +1,8 @@
+*
+!server/
+!server/*.mjs
+!public/
+!public/*.html
+!package.json
+!scripts/
+!scripts/restore.mjs

@@ -1,7 +1,14 @@
+import { cnDay,cnTime } from './dates.mjs';
+import { queueArrival,flushOutbox } from './outbox.mjs';
 import { LingxingMcpClient } from './mcpClient.mjs';
-import { loadDb, saveDb, poTrackKey } from './store.mjs';
-import { sendArrivalCard, isFeishuConfigured } from './feishu.mjs';
+import { batch, loadDb, saveDb, poTrackKey } from './store.mjs';
+import { isFeishuConfigured } from './feishu.mjs';
 
+function readPage(res) {
+  const items = [res,res?.list,res?.data].find(Array.isArray);
+  if (!items) throw Error('领星返回结构异常');
+  return items;
+}
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const SEASON_META = [
@@ -70,7 +77,7 @@ export class ProcurementSyncService {
     this.client = new LingxingMcpClient();
     this.syncing = false;
     this.inflight = null;
-    this.lastError = '';
+    this.lastError = loadDb().sync.error || '';
   }
 
   getPrefixes() {
@@ -81,7 +88,7 @@ export class ProcurementSyncService {
   async refreshMetaIfNeeded(force = false) {
     const db = loadDb();
     const ageMs = Date.now() - Number(db.cache.metaFetchedAtMs || 0);
-    if (!force && ageMs < 12 * 3600 * 1000 && Object.keys(db.cache.picByModel || {}).length > 0) {
+    if (!force && db.cache.metaFetchedAtMs && ageMs < 12 * 3600 * 1000) {
       return;
     }
 
@@ -93,7 +100,7 @@ export class ProcurementSyncService {
 
     // 1. Pull ERP local products purely for gallery pic_url & Chinese product name (NO prices stored!)
     for (const prefix of this.getPrefixes()) {
-      for (let offset = 0; offset < 1200; offset += 200) {
+      for (let offset = 0; offset < 20000; offset += 200) {
         let list = [];
         try {
           if (offset > 0) await wait(250);
@@ -134,7 +141,7 @@ export class ProcurementSyncService {
       const shops = Array.isArray(shopsRes) ? shopsRes : (Array.isArray(shopsRes?.list) ? shopsRes.list : []);
       const sids = shops.map((s) => String(s.sid || '')).filter(Boolean);
       if (sids.length > 0) {
-        for (let offset = 0; offset < 1200; offset += 200) {
+        for (let offset = 0; offset < 20000; offset += 200) {
           await wait(250);
           const res = await this.client.action('erp_listing', {
             offset,
@@ -184,11 +191,15 @@ export class ProcurementSyncService {
     this.syncing = true;
     const run = (async () => {
       try {
-      await this.refreshMetaIfNeeded(force);
+      db.sync.attempt = new Date().toISOString();
+      await this.refreshMetaIfNeeded(false);
+      if (loadDb()!==db) throw Error('同步期间数据库已重载');
 
       const bySn = new Map();
       for (const prefix of this.getPrefixes()) {
-        for (let offset = 0; offset < 1200; offset += 200) {
+        const pages = new Set();
+        for (let offset = 0; ; offset += 200) {
+          if (offset >= 100000) throw Error('分页超出保护上限，请核对数据范围');
           let list = null;
           for (let attempt = 0; attempt < 2; attempt++) {
             try {
@@ -202,16 +213,23 @@ export class ProcurementSyncService {
                 sort_field: 'create_time',
                 sort_type: 'desc',
               });
-              list = Array.isArray(res) ? res : (Array.isArray(res?.list) ? res.list : (Array.isArray(res?.data) ? res.data : []));
+              list = readPage(res);
+              if (list.length<200 && Number(res?.total)>offset+list.length)
+                throw Error('领星分页不完整');
+              const signature = list.map(o=>o?.order_sn).join('|');
+              if (list.length && pages.has(signature)) throw Error('领星重复返回相同分页');
+              pages.add(signature);
               break;
             } catch (err) {
               console.warn(`[syncPO] prefix=${prefix} offset=${offset} attempt=${attempt + 1} failed:`, err.message);
-              if (attempt === 1) list = [];
+              if (attempt === 1) throw Error('领星采购单同步失败，已保留上次数据（'+prefix+'，第 '+(offset/200+1)+' 页）');
             }
           }
           if (!list || !list.length) break;
           for (const po of list) {
-            if (!po || !po.order_sn || Number(po.status) === -1) continue;
+            if (!po?.order_sn) throw Error('采购单缺少单号');
+            if (Number(po.status) === -1) continue;
+            if (!Array.isArray(po.item_list) || !po.item_list.length) throw Error('采购单明细为空');
             const items = Array.isArray(po.item_list) ? po.item_list : [];
             if (!bySn.has(po.order_sn)) {
               bySn.set(po.order_sn, { ...po, item_list: [...items] });
@@ -283,11 +301,12 @@ export class ProcurementSyncService {
         for (const item of items) {
           const sku = String(item.sku || '').trim();
           const skuUp = sku.toUpperCase();
-          if (!skuUp) continue;
+          if (!skuUp) throw Error('采购单明细缺少 SKU');
           const { code, sortNum, shortNum } = extractModelInfo(skuUp);
           const qty = Math.round(Number(item.quantity_real || item.quantity_plan || 0));
           const arrived = Math.round(Number(item.quantity_entry || 0));
           const waitQty = Math.max(0, Math.round(Number(item.quantity_receive != null ? item.quantity_receive : qty - arrived)));
+          if (![qty,arrived,waitQty].every(v=>Number.isFinite(v) && v>=0)) throw Error('领星订单数量无效');
           const cnName = String(item.product_name || db.cache.nameBySku[skuUp] || db.cache.nameByModel[code] || '').trim();
           const picUrl = String(item.pic_url || db.cache.picBySku[skuUp] || db.cache.picByModel[code] || '').trim();
           const season = detectSeason(cnName);
@@ -325,6 +344,14 @@ export class ProcurementSyncService {
         }
       }
 
+      const keys = new Set(flat.map(o=>o.key));
+      if (keys.size!==flat.length) throw Error('采购单明细重复，请核对单号及 SKU');
+      const old = db.cache.orders;
+      const absent = old.filter(o=>!keys.has(o.key));
+      const missing = absent.filter(o=>!o.missingSince);
+      if (old.length && (!flat.length || missing.length>old.length*0.25))
+        throw Error('领星订单数量异常下降，已保留原数据，请检查前缀和接口完整性');
+      const oldKeys = new Set(old.map(o=>o.key));
       // 1. Detect real ERP arrival deltas -> record batch history (for true bulk-cargo arrival date) + Feishu push!
       const STAGE_ZH = {
         ordered: '已下单',
@@ -337,7 +364,7 @@ export class ProcurementSyncService {
         closed: '已结单',
       };
       const nowIso = new Date().toISOString();
-      const nowYmd = nowIso.slice(0, 10);
+      const nowYmd = cnDay(Date.parse(nowIso));
       const snap = db.arrivalSnapshot;
       const newlyArrived = [];
       const deltaByKey = new Map();
@@ -346,16 +373,17 @@ export class ProcurementSyncService {
       if (!db.arrivalHistory || typeof db.arrivalHistory !== 'object') db.arrivalHistory = {};
       if (!db.cache.poReceiveBySn || typeof db.cache.poReceiveBySn !== 'object') db.cache.poReceiveBySn = {};
 
+      const pendingHistory = {};
+      const receipts = {...db.cache.poReceiveBySn};
       for (const o of flat) {
         const prev = snap.byKey[o.key];
-        if (snap.initialized && typeof prev === 'number' && o.arrived > prev) {
-          const delta = o.arrived - prev;
+        if (snap.initialized && (typeof prev==='number' || !oldKeys.has(o.key)) && o.arrived > (prev||0)) {
+          const delta = o.arrived - (prev||0);
           newlyArrived.push({ ...o, delta });
           deltaByKey.set(o.key, delta);
-          const hist = Array.isArray(db.arrivalHistory[o.key]) ? db.arrivalHistory[o.key] : [];
+          const hist = [...(db.arrivalHistory[o.key] || [])];
           hist.push({ time: nowIso, date: nowYmd, delta, totalArrived: o.arrived });
-          if (hist.length > 30) hist.splice(0, hist.length - 30);
-          db.arrivalHistory[o.key] = hist;
+          pendingHistory[o.key] = hist;
         }
         nextByKey[o.key] = o.arrived;
       }
@@ -382,112 +410,145 @@ export class ProcurementSyncService {
           const rec = Array.isArray(detail?.receive)
             ? detail.receive.map((t) => String(t || '').trim()).filter(Boolean).sort()
             : [];
-          db.cache.poReceiveBySn[sn] = rec;
+          receipts[sn] = rec;
         } catch (err) {
           console.warn(`[syncPO:detail] ${sn} skipped:`, err.message);
         }
       }
 
-      // 3. Resolve & permanently save bulk-cargo inbound arrival time + auto-promote stages!
+      if (loadDb()!==db) throw Error('同步期间数据库已重载');
       let autoStageUpdated = 0;
-      for (const o of flat) {
-        const arrived = Number(o.arrived || 0);
-        const waitQty = Number(o.wait || 0);
-        if (arrived <= 0) continue;
+      batch(()=>{
+        db.cache.poReceiveBySn = receipts;
+        Object.assign(db.arrivalHistory,pendingHistory);
+        // 3. Resolve & permanently save bulk-cargo inbound arrival time + auto-promote stages!
 
-        const tr = db.poTrack[o.key] || null;
-        const curStage = (tr && tr.stage) ? tr.stage : '';
-        const batches = Array.isArray(db.arrivalHistory[o.key]) ? db.arrivalHistory[o.key] : [];
-        const receiveTimes = Array.isArray(db.cache.poReceiveBySn[o.sn]) ? db.cache.poReceiveBySn[o.sn] : [];
-        const bulkInfo = this.resolveBulkArrivalInfo(o, tr, batches, receiveTimes);
-
-        // Permanently persist bulk-cargo arrival timestamp into db.poTrack (never overwrites manual edit!)
-        let trackDirty = false;
-        const nextTr = { ...(tr || {}) };
-        if (!nextTr.arrivedAtManual && bulkInfo.arrivedAt) {
-          const bulkChanged = bulkInfo.arrivedAt !== (nextTr.arrivedAt || '')
-            || (bulkInfo.arrivedTimeFull && bulkInfo.arrivedTimeFull !== (nextTr.arrivedTimeFull || ''));
-          if (bulkChanged) {
-            nextTr.arrivedAt = bulkInfo.arrivedAt;
-            nextTr.arrivedTimeFull = bulkInfo.arrivedTimeFull;
-            nextTr.arrivedAtSource = bulkInfo.arrivedAtSource;
-            trackDirty = true;
+        for (const o of flat) {
+          const arrived = Number(o.arrived || 0);
+          const waitQty = Number(o.wait || 0);
+          const previous = snap.byKey[o.key];
+          const audit = changes=>db.auditLog.unshift({key:o.key,sn:o.sn,sku:o.sku,time:nowIso,actor:'领星',changes});
+          if (!oldKeys.has(o.key)) audit('首次同步采购单 · 下单 '+o.qty+' 件，已到 '+arrived+' 件');
+          if (previous!=null && previous!==arrived) audit('入库数量 '+previous+' → '+arrived+' 件');
+          const rec = db.poTrack[o.key] ||= {};
+          if (!rec.firstEta && (rec.eta || o.erpEta)) rec.firstEta = rec.eta || o.erpEta;
+          if (previous>arrived || (rec.closedByErp && waitQty>0)) {
+            rec.review = '实收回退或重新待到，请核对';
+            rec.lastArrivedAck = arrived;
+            rec.updatedAt = nowIso;
+            rec.updatedBy = '领星数量复核';
+            if (rec.closedByErp || rec.stage==='arrived') {
+              rec.stage = arrived ? 'arrived' : 'ordered';
+              rec.closedByErp = false;
+            }
+            if (!rec.arrivedAtManual) {
+              rec.arrivedAt = rec.arrivedTimeFull = rec.arrivedAtSource = '';
+            }
+            if (db.arrivalHistory[o.key]) db.arrivalHistory[o.key]=[];
+            delete db.cache.poReceiveBySn[o.sn];
+            rec.ninetyAt = rec.fullAt = '';
           }
-        }
+          if (arrived <= 0) continue;
+          if (!rec.firstAt) rec.firstAt = db.arrivalHistory[o.key]?.[0]?.date || o.purchaseSignTime?.slice(0,10) || '';
+          if (arrived>=o.qty*0.9 && !rec.ninetyAt && deltaByKey.has(o.key)) rec.ninetyAt=nowYmd;
+          if (waitQty===0 && !rec.fullAt) rec.fullAt = o.finishTime?.slice(0,10) || (deltaByKey.has(o.key)?nowYmd:'');
 
-        // Auto-promote stage:
-        // - wait === 0 (fully arrived): move into 'closed' (已结单 · 全部已到货) so ALL arrived orders live in 已结单!
-        // - wait >= 5 (partial arrival): auto-update non-arrived/non-closed stage to 'arrived' (✅ 已到货)!
-        const delta = deltaByKey.get(o.key) || 0;
-        const hasNewInbound = delta > 0;
-        const hasUnackedArrival = arrived > Number(tr?.lastArrivedAck ?? 0);
+          const tr = db.poTrack[o.key] || null;
+          const curStage = (tr && tr.stage) ? tr.stage : '';
+          const batches = Array.isArray(db.arrivalHistory[o.key]) ? db.arrivalHistory[o.key] : [];
+          const receiveTimes = Array.isArray(db.cache.poReceiveBySn[o.sn]) ? db.cache.poReceiveBySn[o.sn] : [];
+          const bulkInfo = this.resolveBulkArrivalInfo(o, tr, batches, receiveTimes);
 
-        if (waitQty === 0) {
-          if (curStage !== 'closed') {
-            nextTr.stage = 'closed';
-            nextTr.lastArrivedAck = arrived;
-            nextTr.updatedBy = '领星入库自动归档';
-            nextTr.updatedAt = nowIso;
-            trackDirty = true;
-            if (curStage || hasNewInbound) {
+          // Permanently persist bulk-cargo arrival timestamp into db.poTrack (never overwrites manual edit!)
+          let trackDirty = false;
+          const nextTr = { ...(tr || {}) };
+          if (!nextTr.arrivedAtManual && bulkInfo.arrivedAt) {
+            const bulkChanged = bulkInfo.arrivedAt !== (nextTr.arrivedAt || '')
+              || (bulkInfo.arrivedTimeFull && bulkInfo.arrivedTimeFull !== (nextTr.arrivedTimeFull || ''));
+            if (bulkChanged) {
+              nextTr.arrivedAt = bulkInfo.arrivedAt;
+              nextTr.arrivedTimeFull = bulkInfo.arrivedTimeFull;
+              nextTr.arrivedAtSource = bulkInfo.arrivedAtSource;
+              trackDirty = true;
+            }
+          }
+
+          // Auto-promote stage:
+          // - wait === 0 (fully arrived): move into 'closed' (已结单 · 全部已到货) so ALL arrived orders live in 已结单!
+          // - wait >= 5 (partial arrival): auto-update non-arrived/non-closed stage to 'arrived' (✅ 已到货)!
+          const delta = deltaByKey.get(o.key) || 0;
+          const hasNewInbound = delta > 0;
+          const hasUnackedArrival = arrived > Number(tr?.lastArrivedAck ?? 0);
+
+          if (waitQty === 0) {
+            if (curStage !== 'closed') {
+              nextTr.stage = 'closed';
+              nextTr.closedByErp = true;
+              nextTr.lastArrivedAck = arrived;
+              nextTr.updatedBy = '领星入库自动归档';
+              nextTr.updatedAt = nowIso;
+              trackDirty = true;
+              if (curStage || hasNewInbound) {
+                const prevLabel = STAGE_ZH[curStage] || '已下单';
+                const detail = delta > 0
+                  ? `领星新入库 +${delta} 件，全部到货 ${arrived}/${o.qty} 件`
+                  : `领星全部入库 ${arrived}/${o.qty} 件`;
+                db.auditLog.unshift({
+                  time: nowIso,
+                  actor: '领星入库自动归档',
+                  key: o.key,
+                  sn: o.sn,
+                  sku: o.sku,
+                  changes: `状态: ${prevLabel} -> 已结单·全部已到货（${detail}${nextTr.arrivedAt ? ` · 入库 ${nextTr.arrivedAt}` : ''}）`,
+                });
+                autoStageUpdated++;
+              }
+            }
+          } else if (curStage !== 'arrived' && curStage !== 'closed') {
+            const isAutoClosedLowWait = waitQty > 0 && waitQty < 5 && arrived > 0;
+            if (!(!curStage && isAutoClosedLowWait) && (hasNewInbound || (curStage && hasUnackedArrival))) {
+              nextTr.stage = 'arrived';
+              nextTr.lastArrivedAck = arrived;
+              nextTr.updatedBy = '领星入库自动更新';
+              nextTr.updatedAt = nowIso;
+              trackDirty = true;
               const prevLabel = STAGE_ZH[curStage] || '已下单';
               const detail = delta > 0
-                ? `领星新入库 +${delta} 件，全部到货 ${arrived}/${o.qty} 件`
-                : `领星全部入库 ${arrived}/${o.qty} 件`;
+                ? `领星新入库 +${delta} 件，累计已到 ${arrived}/${o.qty} 件`
+                : `领星已入库 ${arrived}/${o.qty} 件`;
               db.auditLog.unshift({
                 time: nowIso,
-                actor: '领星入库自动归档',
+                actor: '领星入库自动更新',
                 key: o.key,
                 sn: o.sn,
                 sku: o.sku,
-                changes: `状态: ${prevLabel} -> 已结单·全部已到货（${detail}${nextTr.arrivedAt ? ` · 入库 ${nextTr.arrivedAt}` : ''}）`,
+                changes: `状态: ${prevLabel} -> 已到货（${detail}${nextTr.arrivedAt ? ` · 入库 ${nextTr.arrivedAt}` : ''}）`,
               });
               autoStageUpdated++;
             }
           }
-        } else if (curStage !== 'arrived' && curStage !== 'closed') {
-          const isAutoClosedLowWait = waitQty > 0 && waitQty < 5 && arrived > 0;
-          if (!(!curStage && isAutoClosedLowWait) && (hasNewInbound || (curStage && hasUnackedArrival))) {
-            nextTr.stage = 'arrived';
-            nextTr.lastArrivedAck = arrived;
-            nextTr.updatedBy = '领星入库自动更新';
-            nextTr.updatedAt = nowIso;
-            trackDirty = true;
-            const prevLabel = STAGE_ZH[curStage] || '已下单';
-            const detail = delta > 0
-              ? `领星新入库 +${delta} 件，累计已到 ${arrived}/${o.qty} 件`
-              : `领星已入库 ${arrived}/${o.qty} 件`;
-            db.auditLog.unshift({
-              time: nowIso,
-              actor: '领星入库自动更新',
-              key: o.key,
-              sn: o.sn,
-              sku: o.sku,
-              changes: `状态: ${prevLabel} -> 已到货（${detail}${nextTr.arrivedAt ? ` · 入库 ${nextTr.arrivedAt}` : ''}）`,
-            });
-            autoStageUpdated++;
+
+          if (trackDirty) {
+            db.poTrack[o.key] = nextTr;
           }
         }
 
-        if (trackDirty) {
-          db.poTrack[o.key] = nextTr;
-        }
-      }
-      if (db.auditLog.length > 300) db.auditLog.length = 300;
 
-      db.arrivalSnapshot = { initialized: true, byKey: nextByKey };
-      db.cache.orders = flat;
-      db.cache.poFetchedAtMs = Date.now();
-      saveDb();
+        db.arrivalSnapshot = { initialized: true, byKey: nextByKey };
+        db.cache.orders = flat.concat(absent.map(o=>({...o,missingSince:o.missingSince||nowYmd})));
+        db.sync.error = '';
+        db.sync.absent = absent.length;
+        if (triggerPush) queueArrival(newlyArrived);
+        db.cache.poFetchedAtMs = Date.now();
+      });
       this.lastError = '';
 
-      if (triggerPush && newlyArrived.length > 0 && isFeishuConfigured()) {
-        await sendArrivalCard(newlyArrived);
-      }
-
+      if (triggerPush) await flushOutbox();
       return { ok: true, fromCache: false, count: flat.length, newlyArrived: newlyArrived.length, autoStageUpdated };
     } catch (err) {
-      this.lastError = err.message || String(err);
+      this.lastError = err.message || '同步失败';
+      loadDb().sync.error = this.lastError;
+      try { saveDb(); } catch { this.lastError = '数据库写入失败，请检查磁盘'; }
       console.error('[syncPurchaseOrders] failed:', this.lastError);
       return { ok: false, error: this.lastError };
       } finally {
@@ -510,24 +571,9 @@ export class ProcurementSyncService {
 
     const lx = resolveLingxingArrivalInfo(o, batches, receiveTimes);
 
-    // If both Lingxing and saved poTrack have arrival times:
-    // Whenever Feishu/saved arrival time is LATER than Lingxing's arrival time, Lingxing ALWAYS wins!
-    if (lx.arrivedAt && tr && tr.arrivedAt) {
-      const trSrc = String(tr.arrivedAtSource || '');
-      const trTime = String(tr.arrivedTimeFull || tr.arrivedAt).slice(0, 16);
-      const lxTime = String(lx.arrivedTimeFull || lx.arrivedAt).slice(0, 16);
-      if (trTime > lxTime || (trSrc.includes('飞书') && tr.arrivedAt >= lx.arrivedAt)) {
-        return lx;
-      }
-      // Keep earlier recorded arrival time (e.g. earlier Lingxing bulk batch)
-      return {
-        arrivedAt: tr.arrivedAt,
-        arrivedTimeFull: tr.arrivedTimeFull || tr.arrivedAt,
-        arrivedAtSource: tr.arrivedAtSource || '已保存入库时间',
-      };
-    }
-
+    // A later, larger receipt supersedes an earlier small batch. A manual override stays authoritative.
     if (lx.arrivedAt) return lx;
+    if (batches.length && !tr?.arrivedAtManual && tr?.arrivedAtSource?.includes('大批货')) return lx;
 
     if (tr && tr.arrivedAt) {
       return {
@@ -543,9 +589,12 @@ export class ProcurementSyncService {
   getBoardPayload(session) {
     const db = loadDb();
     const todayCn = todayCnYmd();
+    const cacheKey = [todayCn,db.revision,this.syncing,this.lastError,this.backupDay,this.backupFailed,session.canEdit,session.name,session.role].join('|');
+    if (this.payloadCache?.key===cacheKey && this.payloadCache.state===db)
+      return this.payloadCache.value;
 
     // Build chronological supplier inheritance resolver:
-    // Priority: 1) explicit on this PO+SKU (Feishu/manual/Excel) -> 2) sibling item on same PO -> 3) latest historical factory for this SKU -> 4) latest historical factory for this model -> 5) unmasked ERP supplier
+    // Priority: 1) explicit on this PO+SKU (Feishu/manual/Excel) -> 2) ERP -> 3) sibling -> 4) earlier SKU -> 5) earlier model
     const allCachedOrders = Array.isArray(db.cache.orders) ? db.cache.orders : [];
     const orderByKey = new Map();
     for (const o of allCachedOrders) {
@@ -584,12 +633,15 @@ export class ProcurementSyncService {
         const prior = list.filter((x) => x.orderDate && x.orderDate <= targetDate).sort(cmpDesc);
         if (prior.length) return prior[0].supplier;
       }
+      if (targetDate) return '';
       const sorted = [...list].sort(cmpDesc);
       return sorted[0].supplier;
     };
     const resolveOrderSupplier = (o, tr) => {
       const explicit = String(tr?.supplier || '').trim();
       if (explicit) return { supplier: explicit, supplierInherited: false, supplierSource: 'explicit' };
+      const erp = String(o?.erpSupplier || '').trim();
+      if (erp && !/^\*+$/.test(erp)) return { supplier: erp, supplierInherited: false, supplierSource: 'erp' };
       const snUp = String(o?.sn || '').trim().toUpperCase();
       const sib = snUp ? supplierBySn.get(snUp) : null;
       if (sib && sib.supplier) return { supplier: sib.supplier, supplierInherited: true, supplierSource: 'po_sibling' };
@@ -600,9 +652,6 @@ export class ProcurementSyncService {
       const codeUp = String(o?.code || extractModelInfo(skuUp).code || '').trim().toUpperCase();
       const fromCode = (codeUp && codeUp !== 'UNKNOWN') ? pickHistSupplier(supplierByCodeHist.get(codeUp), targetDate) : '';
       if (fromCode) return { supplier: fromCode, supplierInherited: true, supplierSource: 'model_default' };
-      const erpRaw = String(o?.erpSupplier || '').trim();
-      const erp = erpRaw && !/^\*+$/.test(erpRaw) ? erpRaw : '';
-      if (erp) return { supplier: erp, supplierInherited: false, supplierSource: 'erp' };
       return { supplier: '', supplierInherited: false, supplierSource: '' };
     };
 
@@ -626,9 +675,9 @@ export class ProcurementSyncService {
         const arrived = Number(o.arrived || 0);
         const isFinished = Number(o.status) === 9 || /完结|已完成/.test(String(o.statusText || ''));
         const isFullArrived = wait === 0 && arrived >= 5;
-        const isAutoClosedFinished = (isFinished || wait === 0) && arrived < 5;
+        const isAutoClosedFinished = wait === 0 && arrived < 5;
         const isAutoClosedLowWait = wait > 0 && wait < 5 && arrived > 0;
-        const autoClose = isFullArrived || isAutoClosedFinished || isAutoClosedLowWait;
+
 
         // Every fully-arrived (wait === 0) or finished order ALWAYS belongs in 🏁 已结单!
         let stage;
@@ -636,8 +685,7 @@ export class ProcurementSyncService {
           stage = 'closed';
         } else if (tr && tr.stage) {
           stage = tr.stage;
-        } else if (autoClose) {
-          stage = 'closed';
+
         } else {
           stage = arrived > 0 ? 'arrived' : 'ordered';
         }
@@ -659,8 +707,11 @@ export class ProcurementSyncService {
 
         const sea = detectSeason(o.cnName || '');
         const supInfo = resolveOrderSupplier(o, tr);
+        const { remark, ...publicOrder } = o;
         return {
-          ...o,
+          ...publicOrder,
+          firstAt:tr?.firstAt || '', ninetyAt:tr?.ninetyAt || '', fullAt:tr?.fullAt || '',
+          firstEta:tr?.firstEta || '', delays:tr?.delays || 0, review:tr?.review || '',
           supplier: supInfo.supplier,
           supplierInherited: supInfo.supplierInherited,
           supplierSource: supInfo.supplierSource,
@@ -680,7 +731,8 @@ export class ProcurementSyncService {
           receiveTimes,
           arrivalBatches: batches,
           eta: (tr && tr.eta != null) ? tr.eta : (o.erpEta || ''),
-          note: (tr && tr.note) || '',
+          note: session.canEdit ? tr?.note || '' : '',
+          remark: session.canEdit ? remark || '' : '',
           updatedBy: (tr && tr.updatedBy) || '',
           updatedAt: (tr && tr.updatedAt) || '',
           isManual: Boolean(tr && (tr.stage || tr.eta || tr.note || tr.arrivedAtManual)),
@@ -688,8 +740,12 @@ export class ProcurementSyncService {
       })
       .sort((a, b) => (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn));
 
-    return {
-      appVersion: '1.6',
+    const value = {
+      appVersion: '2.0.0',
+      revision:db.revision, lastAttempt:db.sync.attempt || '', missing:db.sync.absent || 0,
+      pendingPush:Object.keys(db.outbox).length, failedPush:Object.values(db.outbox).filter(j=>j.attempts>=6).length,
+      backupDay: this.backupDay || '', backupFailed:Boolean(this.backupFailed),
+      configured:this.client.isConfigured(),
       baseDate: todayCn,
       lastSyncAt: db.cache.poFetchedAtMs ? new Date(db.cache.poFetchedAtMs).toISOString() : '',
       syncing: this.syncing,
@@ -706,6 +762,8 @@ export class ProcurementSyncService {
       orders,
       totalAllOrders: (db.cache.orders || []).length,
     };
+    this.payloadCache = {key:cacheKey,state:db,value};
+    return value;
   }
 }
 
@@ -724,14 +782,14 @@ export function resolveLingxingArrivalInfo(o, batches = [], receiveTimes = []) {
   if (Array.isArray(batches) && batches.length > 0) {
     const bulkThreshold = Math.max(5, Math.round(qty * 0.3));
     const bulkBatches = batches.filter((b) => Number(b.delta || 0) >= bulkThreshold);
-    const pool = bulkBatches.length > 0 ? bulkBatches : batches;
+    const pool = bulkBatches.length ? bulkBatches : (arrived>=bulkThreshold && batches.reduce((n,b)=>n+b.delta,0)>=arrived ? batches : []);
     let best = pool[0];
     for (const b of pool) {
       if (Number(b.delta || 0) > Number(best.delta || 0)) best = b;
     }
     if (best && (best.date || best.time)) {
-      const ymd = String(best.date || best.time).slice(0, 10);
-      const full = best.time ? String(best.time).replace('T', ' ').slice(0, 16) : ymd;
+      const ymd = best.time ? cnDay(Date.parse(best.time)) : best.date;
+      const full = best.time ? cnTime(Date.parse(best.time)) : ymd;
       return {
         arrivedAt: ymd,
         arrivedTimeFull: full,
@@ -741,7 +799,7 @@ export function resolveLingxingArrivalInfo(o, batches = [], receiveTimes = []) {
   }
 
   // Priority 2: Lingxing purchase_order_detail.receive[] timestamps
-  if (Array.isArray(receiveTimes) && receiveTimes.length > 0) {
+  if (!batches.length && Array.isArray(receiveTimes) && receiveTimes.length > 0) {
     const latest = String(receiveTimes[receiveTimes.length - 1] || '').trim();
     if (latest) {
       return {
@@ -753,7 +811,7 @@ export function resolveLingxingArrivalInfo(o, batches = [], receiveTimes = []) {
   }
 
   // Priority 3: Lingxing purchase_order_page_list purchase_sign_time / finish_time
-  if (arrived > 0) {
+  if (arrived > 0 && !batches.length) {
     const sign = String(o?.purchaseSignTime || '').trim();
     if (sign) {
       return {

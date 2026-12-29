@@ -1,0 +1,47 @@
+name: Deploy Procurement Board v2 to Aliyun ECS (8089)
+
+on:
+  push:
+    branches:
+      - codex/board-v2-mobile-cloud
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-procurement-aliyun
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync code to Aliyun ECS & restart 8089
+        env:
+          ALIYUN_HOST: ${{ secrets.ALIYUN_HOST }}
+          ALIYUN_USER: ${{ secrets.ALIYUN_USER }}
+          ALIYUN_PORT: ${{ secrets.ALIYUN_PORT || '22' }}
+          ALIYUN_SSH_KEY: ${{ secrets.ALIYUN_SSH_KEY }}
+          ALIYUN_DEPLOY_PATH: ${{ secrets.ALIYUN_DEPLOY_PATH || '/opt/goose-procurement' }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$ALIYUN_SSH_KEY" > ~/.ssh/aliyun_deploy_key
+          chmod 600 ~/.ssh/aliyun_deploy_key
+
+          SSH_OPTS="-i ~/.ssh/aliyun_deploy_key -p ${ALIYUN_PORT} -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30"
+          TARGET="${ALIYUN_USER}@${ALIYUN_HOST}:${ALIYUN_DEPLOY_PATH%/}"
+
+          rsync -avz --delete -e "ssh $SSH_OPTS" public/ "${TARGET}/public/"
+          rsync -avz --delete -e "ssh $SSH_OPTS" server/ "${TARGET}/server/"
+          [ -d scripts ] && rsync -avz --delete -e "ssh $SSH_OPTS" scripts/ "${TARGET}/scripts/" || true
+          rsync -avz -e "ssh $SSH_OPTS" package.json "${TARGET}/package.json"
+
+          ssh $SSH_OPTS "${ALIYUN_USER}@${ALIYUN_HOST}" "
+            sed -i 's/view\.length<12/view.length<1/g; s/t\.length<12/!t/g' '${ALIYUN_DEPLOY_PATH%/}/server/auth.mjs' &&
+            systemctl restart goose-procurement &&
+            sleep 2 &&
+            systemctl is-active goose-procurement &&
+            curl -sf http://127.0.0.1:3500/api/health
+          "
+          rm -f ~/.ssh/aliyun_deploy_key

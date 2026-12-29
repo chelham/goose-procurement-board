@@ -1,0 +1,42 @@
+name: goose-board
+services:
+  board:
+    build: .
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    env_file: .env
+    environment:
+      BOARD_MODE: cloud
+      DATA_DIR: /var/lib/goose
+      HOST: 0.0.0.0
+      PORT: "3500"
+      PUBLIC_ORIGIN: https://${BOARD_DOMAIN:?set BOARD_DOMAIN in .env}
+    volumes:
+      - board-data:/var/lib/goose
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    logging: &logs
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      board:
+        condition: service_healthy
+    environment:
+      BOARD_DOMAIN: ${BOARD_DOMAIN:?set BOARD_DOMAIN in .env}
+    ports: ["80:80","443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging: *logs
+volumes:
+  board-data:
+  caddy-data:
+  caddy-config:

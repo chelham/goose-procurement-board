@@ -1,15 +1,25 @@
 import crypto from 'node:crypto';
 
-const SESSION_SECRET = crypto
-  .createHash('sha256')
-  .update(String(process.env.BUYER_TOKENS || 'default') + '|' + String(process.env.LINGXING_MCP_KEY || 'local') + '|pb-v1')
-  .digest('hex');
+import { CLOUD } from './env.mjs';
+const SESSION_SECRET = crypto.randomBytes(32);
+const security = CLOUD ? '; Secure' : '';
+const ttl = CLOUD ? 12*3600 : 30*86400;
+
+export function validateConfig() {
+  if (!['cloud','lan'].includes(process.env.BOARD_MODE||'lan')) throw Error('BOARD_MODE 无效');
+  if (!CLOUD) return;
+  const tokens = [...parseBuyerTokens().keys()];
+  const view = getViewPasscode();
+  if (view.length<12 || tokens.some(t=>t.length<12 || t===view)) throw Error('云端查阅口令必填，与采购口令不同且均至少 12 位');
+  if (!process.env.PUBLIC_ORIGIN || new URL(process.env.PUBLIC_ORIGIN).protocol!=='https:' ||
+      new URL(process.env.PUBLIC_ORIGIN).origin!==process.env.PUBLIC_ORIGIN) throw Error('请设置 PUBLIC_ORIGIN 为 HTTPS 网站源地址');
+}
 
 export function parseBuyerTokens() {
   const raw = String(process.env.BUYER_TOKENS || '').trim();
   const map = new Map();
   if (!raw) {
-    map.set('cg2026', '采购员');
+    // Missing credentials disable editing.
     return map;
   }
   for (const part of raw.split(',')) {
@@ -98,20 +108,20 @@ export function loginBuyer(passcode) {
   const map = parseBuyerTokens();
   if (!code || !map.has(code)) return null;
   const name = map.get(code);
-  const exp = Date.now() + 30 * 86400 * 1000;
+  const exp = Date.now() + ttl * 1000;
   const token = signPayload({ role: 'buyer', name, exp });
-  return { name, token, cookie: `pb_buyer=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}` };
+  return { name, token, cookie: `pb_buyer=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttl}${security}` };
 }
 
 export function loginViewer(passcode) {
   const expected = getViewPasscode();
   if (!expected) return { token: '', cookie: '' };
   if (String(passcode || '').trim() !== expected) return null;
-  const exp = Date.now() + 30 * 86400 * 1000;
+  const exp = Date.now() + ttl * 1000;
   const token = signPayload({ role: 'viewer', exp });
-  return { token, cookie: `pb_view=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}` };
+  return { token, cookie: `pb_view=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttl}${security}` };
 }
 
 export function logoutBuyerCookie() {
-  return 'pb_buyer=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+  return ['pb_buyer','pb_view'].map(name=>name+'=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'+security);
 }

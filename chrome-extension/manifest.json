@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "鹅服采购看板 · 飞书多维表格自动同步",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "打开飞书多维表格「采购订单表」时自动抓取 供应商 / PO号 / SPU / 生产进度 / 计划到货日期 / 发货日期并推送更新本地采购物流看板（零价格、纯局域网直连）",
   "permissions": [
     "storage",
@@ -9,10 +9,7 @@
   ],
   "host_permissions": [
     "http://localhost/*",
-    "http://127.0.0.1/*",
-    "http://192.168.*/*",
-    "http://10.*/*",
-    "http://172.*/*"
+    "http://127.0.0.1/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -54,5 +51,9 @@
       "run_at": "document_start",
       "world": "ISOLATED"
     }
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ]
 }
