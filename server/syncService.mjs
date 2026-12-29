@@ -249,6 +249,38 @@ export class ProcurementSyncService {
         }
       }
 
+      // Lingxing purchase_order_page_list hard-truncates item_list to 5 items per PO,
+      // and purchase_order_detail silently drops payloads under concurrency — expand sequentially with retry.
+      const truncatedPos = [...bySn.values()].filter((po) => {
+        const len = Array.isArray(po.item_list) ? po.item_list.length : 0;
+        const itemNum = Number(po.item_num || 0);
+        return (itemNum > len) || (itemNum === 0 && len >= 5);
+      });
+      if (truncatedPos.length > 0) {
+        if (!db.cache.poReceiveBySn || typeof db.cache.poReceiveBySn !== 'object') db.cache.poReceiveBySn = {};
+        for (const po of truncatedPos) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              await wait(attempt === 0 ? 120 : 500);
+              const detail = await this.client.action('purchase_order_detail', { order_sn: po.order_sn });
+              const detItems = Array.isArray(detail?.item_list)
+                ? detail.item_list
+                : (Array.isArray(detail?.list) ? detail.list : (Array.isArray(detail?.items) ? detail.items : []));
+              if (Array.isArray(detail?.receive)) {
+                db.cache.poReceiveBySn[po.order_sn] = detail.receive.map((t) => String(t || '').trim()).filter(Boolean).sort();
+              }
+              if (detItems.length > (po.item_list?.length || 0)) {
+                po.item_list = detItems;
+                break;
+              }
+              if (detItems.length > 0 && detItems.length >= Number(po.item_num || 0)) break;
+            } catch (err) {
+              if (attempt === 1) console.warn(`[syncPO:expand] ${po.order_sn} failed:`, err.message);
+            }
+          }
+        }
+      }
+
       // Flatten strictly WITHOUT any price / cost / amount fields!
       const flat = [];
       for (const po of bySn.values()) {
