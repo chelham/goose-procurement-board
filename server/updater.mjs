@@ -7,7 +7,7 @@ import { ROOT_DIR } from './env.mjs';
 const REPO = 'chelham/goose-procurement-board';
 const BRANCH = 'main';
 const ZIP_URL = `https://github.com/${REPO}/archive/refs/heads/${BRANCH}.zip`;
-const PRESERVE = new Set(['.env', '.env.local', 'data', 'node_modules', '.git']);
+const PRESERVE = new Set(['.env', '.env.local', 'data', 'node_modules', '.git', 'bin']);
 
 function hasGitRepo() {
   if (!fs.existsSync(path.join(ROOT_DIR, '.git'))) return false;

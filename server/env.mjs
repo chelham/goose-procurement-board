@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(ROOT_DIR, 'data');
 
 export function loadEnvFile() {
   const envPath = path.join(ROOT_DIR, '.env');
@@ -41,3 +40,6 @@ export function getLanAddresses() {
 }
 
 loadEnvFile();
+export const DATA_DIR = path.resolve(
+  process.env.DATA_DIR || process.env.STATE_DIRECTORY || path.join(ROOT_DIR, 'data')
+);
