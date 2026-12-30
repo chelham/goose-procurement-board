@@ -18,6 +18,7 @@ import {
   resolveShipmentAnomaly,
   recordDailyResidualSnapshot,
   createFbaPlan,
+  populateFbaPlanFromInStock,
   upsertFbaPlanItem,
   deleteFbaPlanItem,
   updateFbaPlanStatus,
@@ -605,6 +606,14 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, r.ok ? 200 : 400, r);
     }
 
+    if (req.method === 'GET' && pathname === '/api/warehouse/mcp-tools') {
+      if (!session.permissions?.sync) {
+        return sendJson(res, 403, { ok: false, error: '请先使用角色口令登录' });
+      }
+      const tools = await syncService.client.discoverReadOnlyTools();
+      return sendJson(res, 200, { ok: true, tools });
+    }
+
     // ==================== SECTION 3: FBA OUTBOUND PLAN & PACKING ====================
     if (req.method === 'GET' && pathname === '/api/fba-plans') {
       if (!session.canView) return sendJson(res, 401, { ok: false, error: '需要登录' });
@@ -620,9 +629,24 @@ const server = http.createServer(async (req, res) => {
         batchDate: body.batchDate,
         title: body.title,
         copyFromPlanId: body.copyFromPlanId || '',
+        autoLoadInStock: body.autoLoadInStock !== false,
+        shop: body.shop || 'both',
         actor: `${session.name}(${session.roleLabel})`,
       });
       return sendJson(res, 200, { ok: true, plan, fbaPlans: getFbaPlansPayload(), warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/fba-plans/populate-instock') {
+      if (!session.permissions?.fbaPlan) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】或【管理员】可自动带入国内仓有库存产品' });
+      }
+      const body = await readJsonBody(req);
+      const r = populateFbaPlanFromInStock({
+        planId: body.planId,
+        shop: body.shop || 'both',
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, addedCount: r.addedCount, fbaPlans: getFbaPlansPayload(), warehouse: getWarehousePayload() });
     }
 
     if (req.method === 'POST' && pathname === '/api/fba-plans/item') {

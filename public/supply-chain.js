@@ -1,14 +1,17 @@
-/* Goose Supply Chain Board v2.0 — Section 2 (Warehouse Stock & FBA/FBM Split) & Section 3 (FBA Outbound Plan) */
+/* Goose Supply Chain Board v2.1 — Section 2 (Warehouse Stock & FBA/FBM Split) & Section 3 (Excel-style FBA Outbound Plan) */
 (function () {
   const SC = {
     activeTab: 'procurement', // procurement | warehouse | fba-plan
     whData: null,
     planData: null,
     whFilter: 'all', // all | instock | over | erp_diff | urgent
+    whSeason: 'all',
     whSubTab: 'stock', // stock | snapshots | shipments | ledger
     whSearch: '',
     selectedPlanId: '',
     planShopFilter: 'all', // all | giga | ingozen
+    planSeason: 'all',
+    planSearch: '',
     loading: false,
   };
 
@@ -35,6 +38,30 @@
     } catch {
       return String(iso).slice(0, 16);
     }
+  }
+
+  function thumbHtml(pic, code, sku, size) {
+    const sz = size || 38;
+    if (pic) {
+      return '<img class="th" src="' + scEsc(pic) + '" style="width:' + sz + 'px;height:' + sz + 'px;cursor:zoom-in" loading="lazy" onclick="openLbUrl(\'' + scEsc(pic) + '\',\'' + scEsc(sku || code) + '\')" />';
+    }
+    return '<div class="thp" style="width:' + sz + 'px;height:' + sz + 'px;display:grid;place-items:center;font-size:10px">' + scEsc(String(code || sku || '').slice(-3)) + '</div>';
+  }
+
+  function renderSeasonPills(items, seasons, activeSeason, onClickFnName) {
+    const counts = {};
+    (items || []).forEach(function (it) {
+      const sid = it.seasonId || 'evergreen';
+      counts[sid] = (counts[sid] || 0) + 1;
+    });
+    const list = (seasons || []).filter(function (se) { return (counts[se.id] || 0) > 0; });
+    return '<div class="pills" style="margin-top:8px">'
+      + '<span class="sub b">节日/季节：</span>'
+      + '<button class="pill ' + (activeSeason === 'all' ? 'on-ac' : '') + '" onclick="SC_API.' + onClickFnName + '(\'all\')">全部季节 (' + (items || []).length + ')</button>'
+      + list.map(function (se) {
+        return '<button class="pill ' + (activeSeason === se.id ? 'on-ac' : '') + '" onclick="SC_API.' + onClickFnName + '(\'' + scEsc(se.id) + '\')">' + scEsc(se.name) + ' <span class="pcnt">' + counts[se.id] + '</span></button>';
+      }).join('')
+      + '</div>';
   }
 
   async function apiJson(url, opts) {
@@ -188,22 +215,26 @@
     let bodyHtml = '';
     if (SC.whSubTab === 'stock') {
       const q = SC.whSearch.trim().toLowerCase();
-      const filtered = (d.items || []).filter(function (it) {
+      const baseFiltered = (d.items || []).filter(function (it) {
         if (SC.whFilter === 'instock' && it.physicalQty <= 0 && it.incomingPoQty <= 0) return false;
         if (SC.whFilter === 'over' && !it.overAllocated) return false;
         if (SC.whFilter === 'erp_diff' && (it.erpDiff == null || it.erpDiff === 0)) return false;
         if (SC.whFilter === 'urgent' && !(it.deadlineInfo && (it.deadlineInfo.urgency === 'urgent' || it.deadlineInfo.urgency === 'expired'))) return false;
         if (q) {
-          const hay = (it.sku + ' ' + it.code + ' ' + it.name + ' ' + it.season + ' ' + it.gigaMsku + ' ' + it.ingozenMsku).toLowerCase();
+          const hay = (it.sku + ' ' + it.code + ' ' + it.name + ' ' + it.seasonName + ' ' + it.season + ' ' + it.gigaMsku + ' ' + it.ingozenMsku).toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       });
+      const filtered = baseFiltered.filter(function (it) {
+        return SC.whSeason === 'all' || (it.seasonId || 'evergreen') === SC.whSeason;
+      });
 
       bodyHtml = '<div class="card">'
-        + '<div class="c-head">'
+        + '<div class="c-pad" style="border-bottom:1px solid var(--line)">'
+        + '<div class="row-b">'
         + '<div class="pills">'
-        + '<button class="pill ' + (SC.whFilter === 'all' ? 'on-ac' : '') + '" onclick="SC_API.setWhFilter(\'all\')">全部鹅服 (' + (d.items || []).length + ')</button>'
+        + '<button class="pill ' + (SC.whFilter === 'all' ? 'on' : '') + '" onclick="SC_API.setWhFilter(\'all\')">全部鹅服 (' + (d.items || []).length + ')</button>'
         + '<button class="pill ' + (SC.whFilter === 'instock' ? 'on-ac' : '') + '" onclick="SC_API.setWhFilter(\'instock\')">有库存/在途</button>'
         + '<button class="pill ' + (SC.whFilter === 'over' ? 'on-dg' : '') + '" onclick="SC_API.setWhFilter(\'over\')">超分配预警 (' + (s.overAllocatedCount || 0) + ')</button>'
         + '<button class="pill ' + (SC.whFilter === 'erp_diff' ? 'on-ac' : '') + '" onclick="SC_API.setWhFilter(\'erp_diff\')">ERP账实差异 (' + (s.erpMismatchCount || 0) + ')</button>'
@@ -211,9 +242,11 @@
         + '</div>'
         + '<input class="ctl" style="width:240px" placeholder="搜索鹅服 SKU / MSKU / 季节 / 品名..." value="' + scEsc(SC.whSearch) + '" oninput="SC_API.setWhSearch(this.value)" />'
         + '</div>'
+        + renderSeasonPills(baseFiltered, d.seasons, SC.whSeason, 'setWhSeason')
+        + '</div>'
         + '<div class="tw"><table class="ct"><thead><tr>'
-        + '<th>鹅服 SKU / 品名</th>'
-        + '<th>季节 &amp; 截单预警</th>'
+        + '<th>产品图 / 鹅服 SKU / 品名</th>'
+        + '<th>节日/季节 &amp; 截单预警</th>'
         + '<th>国内仓实物</th>'
         + '<th>FBM 安全预留</th>'
         + '<th>FBA 计划预占</th>'
@@ -223,10 +256,8 @@
         + '<th>领星ERP账面</th>'
         + '<th>操作</th>'
         + '</tr></thead><tbody>'
-        + filtered.slice(0, 200).map(function (it) {
-          const pic = it.pic
-            ? '<img class="th" src="' + scEsc(it.pic) + '" style="width:36px;height:36px;cursor:zoom-in" onclick="openLbUrl(\'' + scEsc(it.pic) + '\',\'' + scEsc(it.sku) + '\')" />'
-            : '<div class="thp" style="width:36px;height:36px;display:grid;place-items:center;font-size:10px">' + scEsc(it.code.slice(-3)) + '</div>';
+        + filtered.slice(0, 220).map(function (it) {
+          const pic = thumbHtml(it.pic, it.code, it.sku, 40);
           const flags = (it.multiShop ? '<span class="tag tag-in" title="Giga与InGozen共用此国内仓SKU">多店铺</span> ' : '')
             + (it.dualSku ? '<span class="tag tag-wn" title="存在双SKU映射，领星出库需防串码">双SKU</span>' : '');
           const dl = it.deadlineInfo
@@ -244,7 +275,7 @@
           return '<tr style="' + (it.overAllocated ? 'background:#FEF2F2' : '') + '">'
             + '<td><div class="row-w" style="flex-wrap:nowrap">' + pic + '<div style="min-width:0"><div class="b tnum">' + scEsc(it.sku) + ' ' + flags + '</div>'
             + '<div class="sub" style="max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + scEsc(it.name) + '">' + scEsc(it.name || '-') + '</div></div></div></td>'
-            + '<td><span class="tag tag-n">' + scEsc(it.season || '四季') + '</span>' + dl + '</td>'
+            + '<td><span class="tag tag-n">' + scEsc(it.seasonName || it.season || '四季/常规') + '</span>' + dl + '</td>'
             + '<td class="tnum b" style="font-size:14px">' + it.physicalQty + (it.lastCountedAt ? '<div class="sub" style="font-size:10.5px">已盘点</div>' : '') + '</td>'
             + '<td>' + (canFbm
               ? ('<input type="number" min="0" class="ctl tnum" style="width:74px" value="' + it.fbmReserveQty + '" onchange="SC_API.saveFbmReserve(\'' + scEsc(it.sku) + '\', this.value)" />')
@@ -318,7 +349,97 @@
     el.innerHTML = kpiHtml + anomalyHtml + toolbarHtml + bodyHtml;
   }
 
-  // ==================== SECTION 3: FBA OUTBOUND PLAN & PACKING ====================
+  // ==================== SECTION 3: EXCEL-STYLE FBA OUTBOUND PLAN & PACKING ====================
+  function renderStoreBlockHtml(shop, curPlan, channels, isEditable, seasonFilter, searchQ) {
+    const q = (searchQ || '').trim().toLowerCase();
+    const shopRows = (curPlan.items || []).filter(function (r) {
+      if (r.shop !== shop.id) return false;
+      if (seasonFilter !== 'all' && (r.seasonId || 'evergreen') !== seasonFilter) return false;
+      if (q) {
+        const hay = (r.sku + ' ' + r.msku + ' ' + r.name + ' ' + r.seasonName + ' ' + r.season).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const shopTotalQty = shopRows.reduce(function (s, r) { return s + Number(r.rowTotal || 0); }, 0);
+    const shopTotalKg = shopRows.reduce(function (s, r) { return s + Number(r.rowWeightKg || 0); }, 0).toFixed(1);
+
+    // Channel totals row (just like Excel header summary)
+    const chTotals = {};
+    channels.forEach(function (c) {
+      chTotals[c.id] = shopRows.reduce(function (s, r) { return s + Number((r.channels && r.channels[c.id]) || 0); }, 0);
+    });
+
+    const copyBtns = channels.filter(function (c) { return chTotals[c.id] > 0; }).map(function (c) {
+      return '<button class="btn btn-sm btn-soft" title="复制 MSKU + 数量，直接粘贴到领星创建 FBA 货件" onclick="SC_API.copyLingxingShipment(\'' + shop.id + '\',\'' + c.id + '\')">📋 复制 ' + scEsc(c.label) + ' (' + chTotals[c.id] + ')</button>';
+    }).join('');
+
+    return '<div class="card">'
+      + '<div class="c-head" style="background:' + (shop.id === 'ingozen' ? '#EFF6FF' : '#ECFDF5') + '">'
+      + '<div class="row-w">'
+      + '<span class="b" style="font-size:15px">' + scEsc(shop.name) + '</span>'
+      + '<span class="tag tag-n">' + scEsc(curPlan.batchDate) + '</span>'
+      + '<span class="tag tag-in">本表 ' + shopRows.length + ' 款 · 计划发货 ' + shopTotalQty + ' 件 · ' + shopTotalKg + ' kg</span>'
+      + '</div>'
+      + '<div class="row-w">'
+      + (isEditable ? '<button class="btn btn-sm btn-p" onclick="SC_API.populateInStock(\'' + shop.id + '\')">✨ 一键带入当地有库存产品</button>' : '')
+      + copyBtns
+      + '</div></div>'
+      + '<div class="sub" style="padding:6px 14px;background:#FFFBEB;border-bottom:1px solid var(--line);color:#92400E">'
+      + '📌 规则提示：临近过季产品单独走美森美西仓 ｜ 周4–6不发空派 ｜ CA 渠道发票数量填多 15% ｜ 复制按钮可直接导出 <code>MSKU + 数量</code> 用于领星建货件'
+      + '</div>'
+      + '<div class="tw"><table class="ct"><thead><tr>'
+      + '<th style="width:48px">图</th>'
+      + '<th>MSKU-自动匹配</th>'
+      + '<th>SKU</th>'
+      + '<th>当地现货</th>'
+      + '<th>发货数</th>'
+      + channels.map(function (c) {
+        return '<th title="' + scEsc(c.carrier + ' · ' + c.note) + '">'
+          + '<div>' + scEsc(c.label) + '</div>'
+          + '<div style="font-size:10px;font-weight:500;color:var(--ink3)">' + scEsc(c.carrier) + (chTotals[c.id] ? (' · 合' + chTotals[c.id]) : '') + '</div>'
+          + '</th>';
+      }).join('')
+      + '<th>剩余</th>'
+      + '<th>多店铺</th>'
+      + '<th>双SKU</th>'
+      + '<th>季节</th>'
+      + '<th>品名 / 备注</th>'
+      + (isEditable ? '<th>删</th>' : '')
+      + '</tr></thead><tbody>'
+      + (shopRows.length ? shopRows.map(function (r) {
+        const dlWarn = r.deadlineInfo && (r.deadlineInfo.urgency === 'urgent' || r.deadlineInfo.urgency === 'expired')
+          ? ('<div class="td b" style="font-size:10.5px" title="' + scEsc(r.deadlineInfo.hint) + '">⏰ ' + (r.deadlineInfo.daysLeft < 0 ? '已过截单' : ('截单剩' + r.deadlineInfo.daysLeft + '天')) + '</div>')
+          : '';
+        return '<tr style="' + (r.overAllocated ? 'background:#FEF2F2' : '') + '">'
+          + '<td>' + thumbHtml(r.pic, r.code, r.sku, 36) + '</td>'
+          + '<td>' + (isEditable
+            ? ('<input class="ctl tnum" style="width:168px;padding:4px 6px;font-weight:600" value="' + scEsc(r.msku || '') + '" placeholder="店铺MSKU" onchange="SC_API.updatePlanMsku(\'' + scEsc(r.id) + '\',this.value)" />')
+            : ('<span class="b tnum">' + scEsc(r.msku || '-') + '</span>')) + '</td>'
+          + '<td><div class="b tnum">' + scEsc(r.sku) + '</div><div class="sub">' + r.weightG + 'g</div></td>'
+          + '<td class="tnum"><div class="b">' + r.physicalQty + '</div>' + (r.fbmReserveQty > 0 ? ('<div class="sub tt" style="font-size:10.5px">FBM留 ' + r.fbmReserveQty + '</div>') : '') + '</td>'
+          + '<td class="tnum b" style="font-size:14px;color:var(--in)">' + r.rowTotal + '</td>'
+          + channels.map(function (c) {
+            const v = Number((r.channels && r.channels[c.id]) || 0);
+            return isEditable
+              ? ('<td><input type="number" min="0" class="ctl tnum" style="width:66px;padding:4px 6px;' + (v > 0 ? 'border-color:#288bac;background:#F0FDFA;font-weight:700' : '') + '" value="' + v + '" onchange="SC_API.updatePlanCell(\'' + scEsc(r.id) + '\',\'' + scEsc(c.id) + '\',this.value)" /></td>')
+              : ('<td class="tnum ' + (v > 0 ? 'b' : 'sub') + '">' + (v || '-') + '</td>');
+          }).join('')
+          + '<td class="tnum b" style="font-size:14px;color:' + (r.overAllocated ? 'var(--dg)' : 'var(--ok)') + '">' + r.remainingAfterPlan + (r.overAllocated ? '<div class="td" style="font-size:10px">超库存!</div>' : '') + '</td>'
+          + '<td style="text-align:center">' + (r.multiShop ? '<span class="tag tag-in">是</span>' : '<span class="sub">-</span>') + '</td>'
+          + '<td style="text-align:center">' + (r.dualSku ? '<span class="tag tag-wn">是</span>' : '<span class="sub">-</span>') + '</td>'
+          + '<td><span class="tag tag-n">' + scEsc(r.seasonName || r.season || '四季/常规') + '</span>' + dlWarn + '</td>'
+          + '<td><div class="sub" style="max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + scEsc(r.name) + '">' + scEsc(r.name || '-') + '</div>'
+          + (isEditable
+            ? ('<input class="ctl" style="width:150px;padding:3px 6px;margin-top:3px;font-size:11.5px" value="' + scEsc(r.note || '') + '" placeholder="备注..." onchange="SC_API.updatePlanNote(\'' + scEsc(r.id) + '\',this.value)" />')
+            : (r.note ? ('<div class="sub">' + scEsc(r.note) + '</div>') : '')) + '</td>'
+          + (isEditable ? ('<td><button class="btn btn-sm btn-ghost td" onclick="SC_API.deletePlanRow(\'' + scEsc(r.id) + '\')">✕</button></td>') : '')
+          + '</tr>';
+      }).join('') : '<tr><td colspan="' + (channels.length + 11) + '" class="sub" style="text-align:center;padding:20px">该店铺当前筛选下暂无产品，点击右上角「✨ 一键带入当地有库存产品」自动列出国内仓现货</td></tr>')
+      + '</tbody></table></div></div>';
+  }
+
   function renderFbaPlan() {
     const el = document.getElementById('fbaPlanApp');
     if (!el) return;
@@ -346,7 +467,7 @@
         }).join('')
         : '<option value="">暂无批次，请新建</option>')
       + '</select>'
-      + (canOps ? '<button class="btn btn-sm btn-p" onclick="SC_API.createNewPlan(false)">＋ 新建计划批次</button>' : '')
+      + (canOps ? '<button class="btn btn-sm btn-p" onclick="SC_API.createNewPlan(false)">＋ 新建计划(自动带入现货)</button>' : '')
       + (canOps && curPlan ? '<button class="btn btn-sm btn-soft" onclick="SC_API.createNewPlan(true)">📋 复制当前批次</button>' : '')
       + '</div>'
       + '<div class="row-w">'
@@ -364,8 +485,8 @@
       el.innerHTML = topBar
         + '<div class="card c-pad" style="text-align:center;padding:36px">'
         + '<div class="b" style="font-size:15px;margin-bottom:6px">还没有 FBA 出库计划批次</div>'
-        + '<div class="sub" style="margin-bottom:14px">已内置 145 款鹅服 MSKU、单品克重、季节美森美西截单日及分仓配箱公式。' + (canOps ? '点击下方立即新建第一个批次。' : '请使用【运营/物流】或【管理员】口令登录后新建。') + '</div>'
-        + (canOps ? '<button class="btn btn-p" onclick="SC_API.createNewPlan(false)">＋ 新建今日 FBA 出库计划</button>' : '')
+        + '<div class="sub" style="margin-bottom:14px">已内置 145 款鹅服 MSKU、单品克重、节日季节分类与美森截单日。新建批次时会自动按店铺带入国内仓所有有库存的鹅服，运营直接增减发货数即可！</div>'
+        + (canOps ? '<button class="btn btn-p" onclick="SC_API.createNewPlan(false)">＋ 新建今日 FBA 出库计划（自动带入现货）</button>' : '')
         + '</div>';
       return;
     }
@@ -375,75 +496,43 @@
     const whItems = (SC.whData && SC.whData.items) || [];
     const isEditable = canOps && curPlan.status !== 'shipped' && curPlan.status !== 'cancelled';
 
-    // Quick Add SKU bar
-    const addBar = isEditable
-      ? ('<div class="card c-pad"><div class="row-b">'
-        + '<div class="row-w">'
-        + '<span class="b">添加鹅服 SKU：</span>'
-        + '<select id="addPlanShop" class="ctl">' + shops.map(function (s) { return '<option value="' + s.id + '">' + scEsc(s.name) + '</option>'; }).join('') + '</select>'
-        + '<input id="addPlanSku" list="gooseSkuList" class="ctl" style="width:260px" placeholder="输入或选择鹅服 SKU (如 HM100032_ZUHE)" />'
-        + '<datalist id="gooseSkuList">' + whItems.map(function (it) {
-          return '<option value="' + scEsc(it.sku) + '">' + scEsc(it.sku + ' | ' + (it.season || '') + ' | 余留' + it.availableForFba + ' | ' + (it.name || '').slice(0, 18)) + '</option>';
-        }).join('') + '</datalist>'
-        + '<button class="btn btn-sm btn-p" onclick="SC_API.addPlanSku()">＋ 加入本批次</button>'
-        + '</div>'
-        + '<div class="sub">总计划 <b class="tnum">' + curPlan.totalQty + '</b> 件 · 预估总重 <b class="tnum">' + curPlan.totalWeightKg + '</b> kg'
-        + (curPlan.overAllocatedCount > 0 ? (' · <span class="td b">⚠️ ' + curPlan.overAllocatedCount + ' 行超库存</span>') : '') + '</div>'
-        + '</div></div>')
-      : '';
-
-    // Shop filter pills
-    const rows = (curPlan.items || []).filter(function (r) {
-      return SC.planShopFilter === 'all' || r.shop === SC.planShopFilter;
-    });
-
-    const tableCard = '<div class="card">'
-      + '<div class="c-head"><div class="pills">'
-      + '<button class="pill ' + (SC.planShopFilter === 'all' ? 'on' : '') + '" onclick="SC_API.setPlanShop(\'all\')">全部店铺 (' + (curPlan.items || []).length + ')</button>'
+    // Filter + Quick Add bar
+    const filterAndAddCard = '<div class="card c-pad">'
+      + '<div class="row-b">'
+      + '<div class="pills">'
+      + '<button class="pill ' + (SC.planShopFilter === 'all' ? 'on' : '') + '" onclick="SC_API.setPlanShop(\'all\')">全部店铺分块显示 (' + (curPlan.items || []).length + ')</button>'
       + shops.map(function (s) {
         const cnt = (curPlan.items || []).filter((r) => r.shop === s.id).length;
         return '<button class="pill ' + (SC.planShopFilter === s.id ? 'on-ac' : '') + '" onclick="SC_API.setPlanShop(\'' + s.id + '\')">' + scEsc(s.name) + ' (' + cnt + ')</button>';
       }).join('')
-      + '</div><span class="sub">提示：多店铺共用同一国内仓 SKU 时，系统实时合并扣减并防超分；周4-6不发空派，临近过季建议走美森美西</span></div>'
-      + '<div class="tw"><table class="ct"><thead><tr>'
-      + '<th>店铺 / MSKU</th>'
-      + '<th>本地 SKU / 季节</th>'
-      + '<th>实物 / FBM留</th>'
-      + channels.map(function (c) { return '<th title="' + scEsc(c.carrier + ' · ' + c.note) + '">' + scEsc(c.label) + '</th>'; }).join('')
-      + '<th>计划总发</th>'
-      + '<th>计划后余留</th>'
-      + '<th>总重(kg)</th>'
-      + '<th>备注</th>'
-      + (isEditable ? '<th>删</th>' : '')
-      + '</tr></thead><tbody>'
-      + (rows.length ? rows.map(function (r) {
-        const dlWarn = r.deadlineInfo && (r.deadlineInfo.urgency === 'urgent' || r.deadlineInfo.urgency === 'expired')
-          ? ('<div class="td b" style="font-size:10.5px" title="' + scEsc(r.deadlineInfo.hint) + '">⏰ ' + (r.deadlineInfo.daysLeft < 0 ? '已过截单' : ('截单剩' + r.deadlineInfo.daysLeft + '天')) + '</div>')
-          : '';
-        return '<tr style="' + (r.overAllocated ? 'background:#FEF2F2' : '') + '">'
-          + '<td><span class="tag ' + (r.shop === 'ingozen' ? 'tag-in' : 'tag-ac') + '">' + (r.shop === 'ingozen' ? 'InGozen' : 'Giga') + '</span>'
-          + '<div class="sub tnum" style="margin-top:2px">' + scEsc(r.msku || '未设MSKU') + '</div></td>'
-          + '<td><div class="b tnum">' + scEsc(r.sku)
-          + (r.multiShop ? ' <span class="tag tag-in" style="font-size:10px">多店</span>' : '')
-          + (r.dualSku ? ' <span class="tag tag-wn" style="font-size:10px">双SKU</span>' : '') + '</div>'
-          + '<div class="sub">' + scEsc(r.season || '四季') + ' · ' + r.weightG + 'g</div>' + dlWarn + '</td>'
-          + '<td class="tnum">' + r.physicalQty + ' / <span class="tt">' + r.fbmReserveQty + '</span></td>'
-          + channels.map(function (c) {
-            const v = Number((r.channels && r.channels[c.id]) || 0);
-            return isEditable
-              ? ('<td><input type="number" min="0" class="ctl tnum" style="width:66px;padding:4px 6px" value="' + v + '" onchange="SC_API.updatePlanCell(\'' + scEsc(r.id) + '\',\'' + scEsc(c.id) + '\',this.value)" /></td>')
-              : ('<td class="tnum">' + (v || '-') + '</td>');
-          }).join('')
-          + '<td class="tnum b" style="color:var(--in)">' + r.rowTotal + '</td>'
-          + '<td class="tnum b" style="color:' + (r.overAllocated ? 'var(--dg)' : 'var(--ok)') + '">' + r.remainingAfterPlan + (r.overAllocated ? '<div class="td" style="font-size:10px">超库存!</div>' : '') + '</td>'
-          + '<td class="tnum">' + r.rowWeightKg + '</td>'
-          + '<td>' + (isEditable
-            ? ('<input class="ctl" style="width:120px;padding:4px 6px" value="' + scEsc(r.note || '') + '" placeholder="备注..." onchange="SC_API.updatePlanNote(\'' + scEsc(r.id) + '\',this.value)" />')
-            : ('<span class="sub">' + scEsc(r.note || '-') + '</span>')) + '</td>'
-          + (isEditable ? ('<td><button class="btn btn-sm btn-ghost td" onclick="SC_API.deletePlanRow(\'' + scEsc(r.id) + '\')">✕</button></td>') : '')
-          + '</tr>';
-      }).join('') : '<tr><td colspan="' + (channels.length + 8) + '" class="sub" style="text-align:center;padding:24px">本批次暂未添加鹅服 SKU</td></tr>')
-      + '</tbody></table></div></div>';
+      + '</div>'
+      + '<div class="row-w">'
+      + '<input class="ctl" style="width:200px" placeholder="搜索 SKU / MSKU / 品名..." value="' + scEsc(SC.planSearch) + '" oninput="SC_API.setPlanSearch(this.value)" />'
+      + (isEditable ? '<button class="btn btn-sm btn-soft" onclick="SC_API.populateInStock(\'both\')">✨ 一键同步全店有库存现货</button>' : '')
+      + '</div></div>'
+      + renderSeasonPills(curPlan.items || [], fp.seasons, SC.planSeason, 'setPlanSeason')
+      + (isEditable
+        ? ('<div class="row-b" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">'
+          + '<div class="row-w">'
+          + '<span class="sub b">手动补充 SKU：</span>'
+          + '<select id="addPlanShop" class="ctl">' + shops.map(function (s) { return '<option value="' + s.id + '">' + scEsc(s.name) + '</option>'; }).join('') + '</select>'
+          + '<input id="addPlanSku" list="gooseSkuList" class="ctl" style="width:260px" placeholder="输入或选择鹅服 SKU (如 HM100032_ZUHE)" />'
+          + '<datalist id="gooseSkuList">' + whItems.map(function (it) {
+            return '<option value="' + scEsc(it.sku) + '">' + scEsc(it.sku + ' | ' + (it.seasonName || '') + ' | 现货' + it.physicalQty + ' | ' + (it.name || '').slice(0, 18)) + '</option>';
+          }).join('') + '</datalist>'
+          + '<button class="btn btn-sm btn-p" onclick="SC_API.addPlanSku()">＋ 加入本批次</button>'
+          + '</div>'
+          + '<div class="sub">本批次总发 <b class="tnum">' + curPlan.totalQty + '</b> 件 · 总重 <b class="tnum">' + curPlan.totalWeightKg + '</b> kg'
+          + (curPlan.overAllocatedCount > 0 ? (' · <span class="td b">⚠️ ' + curPlan.overAllocatedCount + ' 行超库存</span>') : '') + '</div>'
+          + '</div>')
+        : '')
+      + '</div>';
+
+    // Store blocks (original Excel layout: Giga block + InGozen block!)
+    const visibleShops = SC.planShopFilter === 'all' ? shops : shops.filter((s) => s.id === SC.planShopFilter);
+    const storeBlocksHtml = visibleShops.map(function (s) {
+      return renderStoreBlockHtml(s, curPlan, channels, isEditable, SC.planSeason, SC.planSearch);
+    }).join('');
 
     // Smart Packing Calculator Card (ported from 发货计划.xlsm 「分仓」)
     const packRows = [];
@@ -484,7 +573,7 @@
         }).join('') + '</div></div>')
       : '';
 
-    el.innerHTML = topBar + addBar + tableCard + packCard + linkedCard;
+    el.innerHTML = topBar + filterAndAddCard + storeBlocksHtml + packCard + linkedCard;
   }
 
   // ==================== ACTIONS ====================
@@ -493,9 +582,46 @@
     refresh: loadSupplyChainData,
     setWhSubTab: function (t) { SC.whSubTab = t; renderWarehouse(); },
     setWhFilter: function (f) { SC.whFilter = f; renderWarehouse(); },
+    setWhSeason: function (se) { SC.whSeason = se; renderWarehouse(); },
     setWhSearch: function (v) { SC.whSearch = v; renderWarehouse(); },
     selectPlan: function (id) { SC.selectedPlanId = id; renderFbaPlan(); },
     setPlanShop: function (sh) { SC.planShopFilter = sh; renderFbaPlan(); },
+    setPlanSeason: function (se) { SC.planSeason = se; renderFbaPlan(); },
+    setPlanSearch: function (v) { SC.planSearch = v; renderFbaPlan(); },
+
+    copyLingxingShipment: async function (shopId, channelId) {
+      const curPlan = (SC.planData?.plans || []).find((p) => p.id === SC.selectedPlanId);
+      if (!curPlan) return;
+      const lines = (curPlan.items || [])
+        .filter((r) => r.shop === shopId && Number(r.channels?.[channelId] || 0) > 0)
+        .map((r) => (r.msku || r.sku) + '\t' + Number(r.channels[channelId]));
+      if (!lines.length) return scToast('该渠道暂无大于 0 的发货明细');
+      const text = 'MSKU\t发货数量\n' + lines.join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        scToast('📋 已复制 ' + lines.length + ' 条「MSKU + 数量」，可直接粘贴到领星创建货件！');
+      } catch {
+        prompt('请按 Ctrl+C 复制以下领星建单数据：', text);
+      }
+    },
+
+    populateInStock: async function (shop) {
+      if (!SC.selectedPlanId) return;
+      try {
+        const r = await apiJson('/api/fba-plans/populate-instock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ planId: SC.selectedPlanId, shop: shop || 'both' }),
+        });
+        SC.planData = Object.assign({ session: SC.planData?.session }, r.fbaPlans);
+        if (r.warehouse) SC.whData = Object.assign({ session: SC.whData?.session }, r.warehouse);
+        updateTabBadges();
+        renderFbaPlan();
+        scToast(r.addedCount > 0 ? ('✨ 已自动带入 ' + r.addedCount + ' 条国内仓有库存的鹅服产品！') : '国内仓所有有库存鹅服均已在本批次中');
+      } catch (err) {
+        scToast('❌ ' + err.message);
+      }
+    },
 
     syncWarehouse: async function () {
       const btn = document.getElementById('btnWhSync');
@@ -609,6 +735,7 @@
             batchDate: today,
             title: title.trim() || (today + ' 鹅服 FBA 发货计划'),
             copyFromPlanId: copyCurrent ? SC.selectedPlanId : '',
+            autoLoadInStock: !copyCurrent,
           }),
         });
         SC.planData = Object.assign({ session: SC.planData?.session }, r.fbaPlans);
@@ -616,7 +743,7 @@
         SC.selectedPlanId = r.plan.id;
         updateTabBadges();
         renderFbaPlan();
-        scToast('✅ 已新建批次：' + r.plan.title);
+        scToast('✅ 已新建批次：' + r.plan.title + (copyCurrent ? '' : '（已自动带入当地有库存鹅服）'));
       } catch (err) {
         scToast('❌ ' + err.message);
       }
@@ -640,6 +767,23 @@
         updateTabBadges();
         renderFbaPlan();
         scToast('✅ 已加入 ' + sku);
+      } catch (err) {
+        scToast('❌ ' + err.message);
+      }
+    },
+
+    updatePlanMsku: async function (itemId, msku) {
+      const curPlan = (SC.planData?.plans || []).find((p) => p.id === SC.selectedPlanId);
+      const row = curPlan && (curPlan.items || []).find((r) => r.id === itemId);
+      if (!row) return;
+      try {
+        const r = await apiJson('/api/fba-plans/item', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ planId: SC.selectedPlanId, itemId, shop: row.shop, sku: row.sku, msku, channels: row.channels, note: row.note }),
+        });
+        SC.planData = Object.assign({ session: SC.planData?.session }, r.fbaPlans);
+        scToast('✅ MSKU 已更新为 ' + msku);
       } catch (err) {
         scToast('❌ ' + err.message);
       }

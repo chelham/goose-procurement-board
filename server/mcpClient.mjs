@@ -47,12 +47,6 @@ export class LingxingMcpClient {
     return Boolean(this.url && this.apiKey && this.apiKey !== 'your_lingxing_mcp_key_here');
   }
 
-  isAllowedReadOnlyTool(toolId) {
-    const id = String(toolId || '').trim();
-    if (!id || FORBIDDEN_MUTATION_RE.test(id)) return false;
-    return READ_ONLY_TOOL_ALLOWLIST.has(id);
-  }
-
   async callRpc(method, params = {}) {
     if (!this.isConfigured()) {
       throw new Error('未配置 LINGXING_MCP_KEY，请检查根目录 .env 文件');
@@ -125,6 +119,60 @@ export class LingxingMcpClient {
       return resp.data;
     }
     return resp;
+  }
+
+  isAllowedReadOnlyTool(toolId) {
+    const id = String(toolId || '').trim();
+    if (!id || FORBIDDEN_MUTATION_RE.test(id)) return false;
+    if (READ_ONLY_TOOL_ALLOWLIST.has(id)) return true;
+    // Allow dynamically discovered read-only list/detail/query tools from Lingxing OpenMCP
+    if (this.discoveredReadOnlySet && this.discoveredReadOnlySet.has(id)) return true;
+    return false;
+  }
+
+  /**
+   * Discover published read-only toolIds from Lingxing OpenMCP (strictly filtered by FORBIDDEN_MUTATION_RE).
+   */
+  async discoverReadOnlyTools(keywords = []) {
+    if (!this.isConfigured()) return [];
+    const found = [];
+    const seen = new Set();
+    const addCandidate = (id, desc = '') => {
+      const clean = String(id || '').trim();
+      if (!clean || seen.has(clean)) return;
+      if (FORBIDDEN_MUTATION_RE.test(clean)) return;
+      if (!/(list|detail|query|get|page|info|stock|inventory|shipment|order|warehouse)/i.test(clean)) return;
+      seen.add(clean);
+      if (!this.discoveredReadOnlySet) this.discoveredReadOnlySet = new Set();
+      this.discoveredReadOnlySet.add(clean);
+      found.push({ toolId: clean, desc: String(desc || '').slice(0, 80) });
+    };
+
+    // Method A: Lingxing OpenMCP search tool (if available)
+    const searchTerms = keywords.length ? keywords : ['库存', '货件', 'FBA', '自发货', '出库'];
+    for (const kw of searchTerms) {
+      try {
+        const res = await this.callTool('search', { keyword: kw });
+        const arr = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : (Array.isArray(res?.list) ? res.list : []));
+        for (const item of arr) {
+          addCandidate(item?.toolId || item?.id || item?.name, item?.description || item?.title || item?.desc);
+        }
+      } catch {
+        // ignore if search tool name differs
+      }
+    }
+
+    // Method B: Standard MCP tools/list
+    try {
+      const res = await this.callRpc('tools/list', {});
+      const arr = Array.isArray(res?.tools) ? res.tools : [];
+      for (const item of arr) {
+        addCandidate(item?.name, item?.description);
+      }
+    } catch {
+      // ignore
+    }
+    return found;
   }
 
   /**

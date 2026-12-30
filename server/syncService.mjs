@@ -22,7 +22,7 @@ export const SEASON_META = [
   { id: 'evergreen', name: '四季/常规' },
 ];
 
-function detectSeason(text = '') {
+export function detectSeason(text = '') {
   const raw = String(text || '').toLowerCase();
   // Strip accessory-level false positives like "雪花金底绿钻胸针" on non-winter costumes (e.g. HM100031 老奶奶)
   const s = raw.replace(/雪花[^（）()+,，、\s]*胸针/g, '');

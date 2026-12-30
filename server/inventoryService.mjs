@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
 import { loadDb, saveDb } from './store.mjs';
 import { GOOSE_CATALOG_SEED, GOOSE_CHANNELS, GOOSE_SHOPS, SEASON_DEADLINES } from './gooseCatalogSeed.mjs';
-import { todayCnYmd } from './syncService.mjs';
+import { todayCnYmd, detectSeason, SEASON_META } from './syncService.mjs';
 
 const GOOSE_SKU_RE = /^(HM|IG)\d/i;
+
+export const WAREHOUSE_SEASONS = [
+  ...SEASON_META,
+  { id: 'clearance', name: '清仓' },
+];
 
 export function isGooseSku(sku = '') {
   return GOOSE_SKU_RE.test(String(sku || '').trim());
@@ -12,6 +17,26 @@ export function isGooseSku(sku = '') {
 function extractModelCode(sku = '') {
   const m = String(sku || '').toUpperCase().match(/(HM\d{4,6}|IG\d{4,6})/);
   return m ? m[1] : String(sku || '').toUpperCase().slice(0, 12);
+}
+
+function resolveUnifiedSeason(rawSeason = '', name = '') {
+  const rs = String(rawSeason || '').trim();
+  if (/清仓/.test(rs)) return { id: 'clearance', name: '清仓' };
+  if (/圣帕|st\.?p/i.test(rs)) return { id: 'st_patrick', name: '圣帕特里克节' };
+  if (/情人/.test(rs)) return { id: 'valentine', name: '情人节' };
+  if (/复活/.test(rs)) return { id: 'easter', name: '复活节' };
+  if (/狂欢|雨季|春/.test(rs)) return { id: 'spring', name: '春季' };
+  if (/独立|爱国/.test(rs)) return { id: 'patriotic', name: '独立日/爱国' };
+  if (/夏/.test(rs)) return { id: 'summer', name: '夏季' };
+  if (/开学|返校/.test(rs)) return { id: 'school', name: '开学季' };
+  if (/秋/.test(rs)) return { id: 'fall', name: '秋季' };
+  if (/万圣/.test(rs)) return { id: 'halloween', name: '万圣节' };
+  if (/感恩/.test(rs)) return { id: 'thanksgiving', name: '感恩节' };
+  if (/圣诞/.test(rs)) return { id: 'christmas', name: '圣诞节' };
+  if (/冬/.test(rs)) return { id: 'winter', name: '冬季' };
+  if (/新年|元旦/.test(rs)) return { id: 'new_year', name: '新年' };
+  if (/四季|浴袍|常规/.test(rs)) return { id: 'evergreen', name: '四季/常规' };
+  return detectSeason(`${rs} ${name}`);
 }
 
 function makeId(prefix = 'id') {
@@ -83,7 +108,7 @@ export function getSeasonDeadlineInfo(seasonText = '', baseYmd = todayCnYmd()) {
 }
 
 /**
- * Build merged goose-only catalog (seed + Lingxing cache + user overrides). ZERO prices!
+ * Build merged goose-only catalog (seed + Lingxing cache + PO order thumbnails + user overrides). ZERO prices!
  */
 export function getMergedCatalog() {
   const db = loadDb();
@@ -93,11 +118,21 @@ export function getMergedCatalog() {
     out[sku] = { ...item };
   }
 
-  // Merge any additional HM/IG SKUs discovered from Lingxing products_list / PO orders
+  // Merge thumbnails & names from both products_list cache AND cached PO orders (guarantees 100% thumbnail sync!)
   const nameBySku = db.cache?.nameBySku || {};
-  const picBySku = db.cache?.picBySku || {};
-  const picByModel = db.cache?.picByModel || {};
+  const picBySku = { ...(db.cache?.picBySku || {}) };
+  const picByModel = { ...(db.cache?.picByModel || {}) };
   const ownerByModel = db.cache?.ownerByModel || {};
+
+  for (const o of db.cache?.orders || []) {
+    const oSku = String(o.sku || '').trim().toUpperCase();
+    const oCode = extractModelCode(oSku);
+    const oPic = String(o.picUrl || o.pic || '').trim();
+    if (oPic) {
+      if (oSku && !picBySku[oSku]) picBySku[oSku] = oPic;
+      if (oCode && !picByModel[oCode]) picByModel[oCode] = oPic;
+    }
+  }
 
   const discoveredSkus = new Set([
     ...Object.keys(nameBySku),
@@ -135,12 +170,16 @@ export function getMergedCatalog() {
     );
   }
 
-  // Attach image, model code, principal
+  // Attach image, model code, principal, and unified festival/season classification
   for (const sku of Object.keys(out)) {
     const code = extractModelCode(sku);
     out[sku].code = code;
     out[sku].pic = picBySku[sku] || picByModel[code] || '';
     out[sku].principal = ownerByModel[code] || '';
+    const unifiedSeason = resolveUnifiedSeason(out[sku].season, out[sku].name);
+    out[sku].seasonId = unifiedSeason.id;
+    out[sku].seasonName = unifiedSeason.name;
+    out[sku].rawSeason = out[sku].season || unifiedSeason.name;
     if (!out[sku].weightG || Number(out[sku].weightG) <= 0) out[sku].weightG = 150;
   }
 
@@ -897,7 +936,53 @@ export async function syncWarehouseAndShipmentsFromLingxing(mcpClient, { daysBac
 
 // ==================== FBA OUTBOUND PLAN CRUD (SECTION 3) ====================
 
-export function createFbaPlan({ batchDate, title, copyFromPlanId = '', actor = '运营' }) {
+export function populateFbaPlanFromInStock({ planId, shop = 'both', actor = '运营' }) {
+  const db = loadDb();
+  const plan = (db.fbaPlans || []).find((p) => p.id === planId);
+  if (!plan) throw new Error('未找到该 FBA 发货计划批次');
+  if (plan.status === 'shipped' || plan.status === 'cancelled') {
+    throw new Error('已出库或已取消的批次不可修改');
+  }
+  const catalog = getMergedCatalog();
+  const existingKeys = new Set((plan.items || []).map((r) => `${r.shop}_${String(r.sku || '').toUpperCase()}`));
+  const targetShops = shop === 'both' ? ['giga', 'ingozen'] : [shop === 'ingozen' ? 'ingozen' : 'giga'];
+
+  let addedCount = 0;
+  const inStockSkus = Object.values(catalog)
+    .filter((cat) => Number(db.warehouse.stockBySku[cat.sku]?.physicalQty || 0) > 0)
+    .sort((a, b) => (a.seasonId || '').localeCompare(b.seasonId || '') || a.sku.localeCompare(b.sku));
+
+  for (const cat of inStockSkus) {
+    for (const sh of targetShops) {
+      const msku = sh === 'ingozen' ? String(cat.ingozenMsku || '').trim() : String(cat.gigaMsku || '').trim();
+      // For InGozen, only auto-add SKUs that actually belong to InGozen (have ingozenMsku or IG prefix)
+      if (sh === 'ingozen' && !msku && !cat.sku.startsWith('IG')) continue;
+      // For Giga, skip IG-only SKUs that have no gigaMsku
+      if (sh === 'giga' && !msku && cat.sku.startsWith('IG') && cat.ingozenMsku) continue;
+      const key = `${sh}_${cat.sku}`;
+      if (existingKeys.has(key)) continue;
+      plan.items.push({
+        id: makeId('row'),
+        shop: sh,
+        sku: cat.sku,
+        msku: msku || cat.sku,
+        channels: {},
+        note: '',
+      });
+      existingKeys.add(key);
+      addedCount++;
+    }
+  }
+
+  if (addedCount > 0) {
+    plan.updatedBy = actor;
+    plan.updatedAt = nowIso();
+    saveDb();
+  }
+  return { plan, addedCount };
+}
+
+export function createFbaPlan({ batchDate, title, copyFromPlanId = '', autoLoadInStock = true, shop = 'both', actor = '运营' }) {
   const db = loadDb();
   const dateStr = String(batchDate || todayCnYmd()).slice(0, 10);
   let items = [];
@@ -929,6 +1014,9 @@ export function createFbaPlan({ batchDate, title, copyFromPlanId = '', actor = '
   db.fbaPlans.unshift(plan);
   if (db.fbaPlans.length > 100) db.fbaPlans.length = 100;
   saveDb();
+  if (!copyFromPlanId && autoLoadInStock) {
+    populateFbaPlanFromInStock({ planId: plan.id, shop, actor });
+  }
   return plan;
 }
 
@@ -1075,7 +1163,9 @@ export function getWarehousePayload() {
         code: cat.code,
         name: cat.name,
         pic: cat.pic,
-        season: cat.season || '四季',
+        season: cat.rawSeason || cat.seasonName || '四季/常规',
+        seasonId: cat.seasonId || 'evergreen',
+        seasonName: cat.seasonName || '四季/常规',
         principal: cat.principal || '',
         gigaMsku: cat.gigaMsku || '',
         ingozenMsku: cat.ingozenMsku || '',
@@ -1114,6 +1204,7 @@ export function getWarehousePayload() {
 
   return {
     baseDate: today,
+    seasons: WAREHOUSE_SEASONS,
     lastWarehouseSyncAt: db.warehouse.lastWarehouseSyncAt || '',
     lastShipmentSyncAt: db.warehouse.lastShipmentSyncAt || '',
     lastFbmSyncAt: db.warehouse.lastFbmSyncAt || '',
@@ -1158,7 +1249,9 @@ export function getFbaPlansPayload() {
         code: extractModelCode(row.sku),
         name: cat.name || '',
         pic: cat.pic || '',
-        season: cat.season || '四季',
+        season: cat.rawSeason || cat.seasonName || '四季/常规',
+        seasonId: cat.seasonId || 'evergreen',
+        seasonName: cat.seasonName || '四季/常规',
         weightG,
         multiShop: Boolean(cat.multiShop),
         dualSku: Boolean(cat.dualSku),
@@ -1197,6 +1290,7 @@ export function getFbaPlansPayload() {
 
   return {
     baseDate: today,
+    seasons: WAREHOUSE_SEASONS,
     shops: GOOSE_SHOPS,
     channels: GOOSE_CHANNELS,
     seasonDeadlines: SEASON_DEADLINES,
