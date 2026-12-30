@@ -284,3 +284,65 @@ export async function sendTestCard(actor = '管理员') {
   };
   return postToFeishu(card, { type: 'test', title: '飞书测试推送' });
 }
+
+export async function sendWarehouseDailyCard({ summary = {}, latestSnapshot = null, anomalies = [], actor = '系统' }) {
+  const elements = [
+    {
+      tag: 'markdown',
+      content: [
+        `**国内仓鹅服实时库存总览**（由 **${actor}** 推送）`,
+        `• 实物总库存：**${Number(summary.totalPhysicalQty || 0).toLocaleString('en-US')}** 件（有库存 ${summary.inStockSkus || 0} 款）`,
+        `• FBM 安全预留池：**${Number(summary.totalFbmReserveQty || 0).toLocaleString('en-US')}** 件 ｜ FBA 计划预占：**${Number(summary.totalFbaPlannedQty || 0).toLocaleString('en-US')}** 件 ｜ 可自由分配：**${Number(summary.totalFreeQty || 0).toLocaleString('en-US')}** 件`,
+      ].join('\n'),
+    },
+  ];
+
+  if (anomalies.length > 0) {
+    const lines = anomalies.slice(0, 8).map((a) => `• 货件 \`${a.shipmentId}\`（${a.date} · ${a.shop}）：${(a.diffReasons || []).slice(0, 2).join('；')}`);
+    elements.push({ tag: 'hr' });
+    elements.push({
+      tag: 'markdown',
+      content: `🚨 **待仓管复核的领星出库异常（${anomalies.length} 笔，已自动拦截未扣账）**\n${lines.join('\n')}`,
+    });
+  }
+
+  if (latestSnapshot && Array.isArray(latestSnapshot.items) && latestSnapshot.items.length > 0) {
+    const lines = latestSnapshot.items.slice(0, 12).map((x) => {
+      const erpTxt = x.diffFromErp != null && x.diffFromErp !== 0 ? `｜ERP差 ${x.diffFromErp > 0 ? '+' : ''}${x.diffFromErp}` : '';
+      return `• \`${x.sku}\`｜实发 **${x.fbaShippedQty}** 件 → 当地余留 **${x.remainingQty}** 件（FBM留 ${x.fbmReserveQty}）${erpTxt}`;
+    });
+    elements.push({ tag: 'hr' });
+    elements.push({
+      tag: 'markdown',
+      content: `📋 **最新余留库存快照（${latestSnapshot.date} · ${latestSnapshot.trigger}）**\n${lines.join('\n')}`,
+    });
+  }
+
+  elements.push({ tag: 'hr' });
+  elements.push({
+    tag: 'note',
+    elements: [{ tag: 'plain_text', content: `鹅服国内仓 FBA/FBM 库存看板 · ${nowCnTime()} · 严格隐藏价格` }],
+  });
+
+  const card = {
+    msg_type: 'interactive',
+    card: {
+      config: { wide_screen_mode: true },
+      header: {
+        template: anomalies.length > 0 ? 'orange' : 'green',
+        title: {
+          tag: 'plain_text',
+          content: anomalies.length > 0
+            ? `⚠️ 国内仓余留库存 & 领星出库异常提醒（${anomalies.length} 笔待复核）`
+            : `🏭 鹅服国内仓实时余留库存汇总（实物 ${Number(summary.totalPhysicalQty || 0).toLocaleString('en-US')} 件）`,
+        },
+      },
+      elements,
+    },
+  };
+
+  return postToFeishu(card, {
+    type: 'warehouse_daily',
+    title: `${actor} 推国内仓库存与异常 (${anomalies.length}异常)`,
+  });
+}

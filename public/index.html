@@ -323,6 +323,24 @@
     @media(prefers-reduced-motion:reduce) {
       *,*::before,*::after { transition:none!important; animation:none!important; }
     }
+    .main-tabs {
+      display: flex; align-items: center; gap: 6px; padding: 8px 20px;
+      background: var(--surface); border-bottom: 1px solid var(--line);
+    }
+    .main-tab {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 14px; border-radius: 9px; border: 1px solid transparent;
+      background: transparent; color: var(--ink2); font-size: 13px; font-weight: 700;
+      cursor: pointer; transition: all .12s;
+    }
+    .main-tab:hover { background: var(--subtle); color: var(--ink); }
+    .main-tab.on { background: var(--ac-bg); border-color: #9BD7CC; color: var(--ac); }
+    .tab-badge {
+      display: none; align-items: center; justify-content: center;
+      min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+      font-size: 11px; font-weight: 800; color: #FFF; background: var(--dg);
+    }
+    .tab-badge.in { background: var(--in); }
   </style>
 </head>
 <body>
@@ -334,7 +352,7 @@
         <path d="M10 26q5 6 12 1" stroke="#bbdfff" stroke-width="2" fill="none" stroke-linecap="round"/>
       </svg>
       <div>
-        <div class="brand-t">采购物流跟进看板 <span class="tag tag-ac" style="font-size:10.5px;vertical-align:1px">已隐藏价格</span></div>
+        <div class="brand-t">鹅服供应链协同看板 <span class="tag tag-ac" style="font-size:10.5px;vertical-align:1px">已隐藏价格</span></div>
         <div class="brand-s" id="topSub">加载中...</div>
       </div>
     </div>
@@ -345,17 +363,25 @@
     <div class="row-w" id="topActions"></div>
   </header>
 
-  <main class="wrap" id="app"></main>
+  <nav class="main-tabs" aria-label="板块切换">
+    <button class="main-tab on" data-tab="procurement" onclick="window.SC_API && SC_API.switchTab('procurement')">📦 采购跟进</button>
+    <button class="main-tab" data-tab="warehouse" onclick="window.SC_API && SC_API.switchTab('warehouse')">🏭 仓库实际库存 (FBA/FBM分流) <span class="tab-badge" id="tabBadgeWh"></span></button>
+    <button class="main-tab" data-tab="fba-plan" onclick="window.SC_API && SC_API.switchTab('fba-plan')">🚢 FBA 出库计划表 <span class="tab-badge in" id="tabBadgePlan"></span></button>
+  </nav>
 
-  <!-- Buyer / Viewer Login Modal -->
+  <main class="wrap" id="app"></main>
+  <main class="wrap" id="warehouseApp" style="display:none"></main>
+  <main class="wrap" id="fbaPlanApp" style="display:none"></main>
+
+  <!-- Staff Role / Viewer Login Modal -->
   <div id="loginModal" class="modal-bg" onclick="if(event.target===this) closeLoginModal()">
     <div class="modal">
       <div class="c-head">
-        <h2 id="loginTitle">🔑 采购编辑登录</h2>
+        <h2 id="loginTitle">🔑 角色编辑登录</h2>
         <button class="btn btn-sm btn-ghost" onclick="closeLoginModal()">✕</button>
       </div>
       <div class="c-pad" style="display:flex;flex-direction:column;gap:12px">
-        <div class="sub" id="loginDesc">输入 .env 中配置的采购编辑口令，即可解锁全表状态修改、预计到货日设置与飞书推送测试。普通同事无需登录，默认即可只读查阅。</div>
+        <div class="sub" id="loginDesc">输入 .env 中配置的角色口令，系统自动识别对应权限：<b>采购</b>（改采购进度与飞书汇总）、<b>运营/物流</b>（做 FBA 出库计划与 FBM 预留）、<b>仓管</b>（盘点校准与复核领星出库异常）、<b>管理员</b>（全权限）。未登录默认全员只读查阅。</div>
         <input id="loginPass" type="password" class="ctl" style="width:100%;padding:9px 11px;font-size:14px" placeholder="请输入口令..." onkeydown="if(event.key==='Enter') submitLogin()" />
         <div id="loginErr" class="td" style="font-size:12px;display:none"></div>
         <div class="row-b">
@@ -868,19 +894,20 @@
           + (editable ? '<button class="btn btn-sm btn-soft" onclick="openImportModal()">Excel 模板/导入</button>' : '')
           + (editable ? ('<button class="btn btn-sm btn-p" onclick="openPushModal()">推已发/已到飞书' + (readyPushCnt ? (' (' + readyPushCnt + '单)') : '') + '</button>') : '')
           + '<button class="btn btn-sm ' + (editable ? '' : 'btn-p') + '" onclick="S.demoEdit=!S.demoEdit;render();toast(S.demoEdit?\'已切换为【采购编辑视角】改完可推送已发国内仓/已到货到飞书\':\'已切换回【全员只读视角】\')">' + (editable ? '切回只读视角' : '体验采购编辑视角') + '</button>';
-      } else if (editable) {
+      } else if (BOARD.session && BOARD.session.canEditAny) {
+        const roleLabel = BOARD.session.roleLabel || BOARD.session.role || '编辑';
         topAct.innerHTML = feishuTag
-          + '<span class="tag tag-ac">采购编辑：' + esc(BOARD.session.name) + '</span>'
-          + '<button class="btn btn-sm btn-soft" onclick="openImportModal()">Excel 模板/导入</button>'
-          + '<button class="btn btn-sm btn-p" onclick="openPushModal()" id="btnPushSum">推已发/已到飞书' + (readyPushCnt ? (' (' + readyPushCnt + '单)') : '') + '</button>'
+          + '<span class="tag tag-ac">' + esc(roleLabel) + '：' + esc(BOARD.session.name) + '</span>'
+          + (editable ? '<button class="btn btn-sm btn-soft" onclick="openImportModal()">Excel 模板/导入</button>' : '')
+          + (editable ? ('<button class="btn btn-sm btn-p" onclick="openPushModal()" id="btnPushSum">推已发/已到飞书' + (readyPushCnt ? (' (' + readyPushCnt + '单)') : '') + '</button>') : '')
           + '<button class="btn btn-sm" onclick="triggerSync()" id="btnSync">同步领星</button>'
           + '<button class="btn btn-sm" onclick="openLogDrawer()">日志</button>'
-          + '<button class="btn btn-sm btn-ghost" onclick="logoutBuyer()">退出编辑</button>';
+          + '<button class="btn btn-sm btn-ghost" onclick="logoutBuyer()">退出登录</button>';
       } else {
         topAct.innerHTML = feishuTag
           + '<span class="tag tag-n">只读 · 自动刷新</span>'
           + '<button class="btn btn-sm" onclick="openLogDrawer()">日志</button>'
-          + '<button class="btn btn-sm btn-p" onclick="openLoginModal(\'buyer\')">采购登录</button>';
+          + '<button class="btn btn-sm btn-p" onclick="openLoginModal(\'staff\')">🔑 角色登录</button>';
       }
 
       // Enrich all orders and strictly separate active pending orders from 已结单 (closed)
@@ -1725,8 +1752,9 @@
         const json = await res.json();
         if (!res.ok || !json.ok) { errEl.textContent = json.error || '口令错误'; errEl.style.display = 'block'; return; }
         closeLoginModal();
-        toast('✅ 已进入采购编辑模式：' + json.name);
+        toast('✅ 已登录【' + (json.roleLabel || json.role || '编辑') + '】：' + json.name);
         await loadBoard(true);
+        if (window.SC_API) window.SC_API.refresh(true);
       } catch (err) {
         errEl.textContent = err.message; errEl.style.display = 'block';
       }
@@ -1741,11 +1769,13 @@
       const json = await res.json();
       if (!res.ok || !json.ok) { toast(json.error || '口令不正确'); return; }
       await loadBoard(true);
+      if (window.SC_API) window.SC_API.refresh(true);
     }
     async function logoutBuyer() {
       await fetch('/api/auth/logout', { method: 'POST' });
       toast('已切换回全员只读模式');
       await loadBoard(true);
+      if (window.SC_API) window.SC_API.refresh(true);
     }
 
     async function openLogDrawer() {
@@ -1961,5 +1991,6 @@
       loadBoard(true);
     }, 60000);
   </script>
+  <script src="/supply-chain.js"></script>
 </body>
 </html>

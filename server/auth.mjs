@@ -2,26 +2,75 @@ import crypto from 'node:crypto';
 
 const SESSION_SECRET = crypto
   .createHash('sha256')
-  .update(String(process.env.BUYER_TOKENS || 'default') + '|' + String(process.env.LINGXING_MCP_KEY || 'local') + '|pb-v1')
+  .update(
+    [
+      process.env.BUYER_TOKENS || 'default',
+      process.env.OPS_TOKENS || '',
+      process.env.WAREHOUSE_TOKENS || '',
+      process.env.ADMIN_TOKENS || '',
+      process.env.LINGXING_MCP_KEY || 'local',
+      'pb-v2',
+    ].join('|')
+  )
   .digest('hex');
 
-export function parseBuyerTokens() {
-  const raw = String(process.env.BUYER_TOKENS || '').trim();
+export const ROLE_LABELS = {
+  admin: '管理员',
+  buyer: '采购',
+  ops: '运营/物流',
+  warehouse: '仓管',
+  viewer: '只读访客',
+  locked: '未登录',
+};
+
+function parseTokenList(raw, defaultName) {
   const map = new Map();
-  if (!raw) {
-    map.set('cg2026', '采购员');
-    return map;
-  }
-  for (const part of raw.split(',')) {
+  const str = String(raw || '').trim();
+  if (!str) return map;
+  for (const part of str.split(',')) {
     const item = part.trim();
     if (!item) continue;
     const colon = item.indexOf(':');
     if (colon > 0) {
-      const name = item.slice(0, colon).trim() || '采购员';
+      const name = item.slice(0, colon).trim() || defaultName;
       const code = item.slice(colon + 1).trim();
       if (code) map.set(code, name);
     } else {
-      map.set(item, '采购员');
+      map.set(item, defaultName);
+    }
+  }
+  return map;
+}
+
+export function parseAllStaffTokens() {
+  const byCode = new Map();
+  const register = (raw, role, defaultName) => {
+    const m = parseTokenList(raw, defaultName);
+    for (const [code, name] of m.entries()) {
+      byCode.set(code, { role, name });
+    }
+  };
+
+  register(process.env.BUYER_TOKENS, 'buyer', '采购员');
+  register(process.env.OPS_TOKENS, 'ops', '运营/物流');
+  register(process.env.WAREHOUSE_TOKENS, 'warehouse', '仓管');
+  register(process.env.ADMIN_TOKENS, 'admin', '管理员');
+
+  // Backward-compatible default only when zero staff tokens are configured in .env
+  if (byCode.size === 0) {
+    byCode.set('cg2026', { role: 'buyer', name: '采购员' });
+    byCode.set('yy2026', { role: 'ops', name: '运营/物流' });
+    byCode.set('ck2026', { role: 'warehouse', name: '仓管' });
+    byCode.set('admin2026', { role: 'admin', name: '管理员' });
+  }
+  return byCode;
+}
+
+export function parseBuyerTokens() {
+  const map = new Map();
+  for (const [code, info] of parseAllStaffTokens().entries()) {
+    if (info.role === 'buyer' || info.role === 'admin') {
+      map.set(code, info.name);
     }
   }
   return map;
@@ -29,6 +78,32 @@ export function parseBuyerTokens() {
 
 export function getViewPasscode() {
   return String(process.env.VIEW_PASSCODE || '').trim();
+}
+
+export function permissionsForRole(role) {
+  const r = String(role || 'viewer');
+  return {
+    procurement: r === 'admin' || r === 'buyer',
+    warehouse: r === 'admin' || r === 'warehouse',
+    fbaPlan: r === 'admin' || r === 'ops',
+    fbmReserve: r === 'admin' || r === 'ops' || r === 'warehouse',
+    sync: r === 'admin' || r === 'buyer' || r === 'ops' || r === 'warehouse',
+    feishu: r === 'admin' || r === 'buyer' || r === 'ops' || r === 'warehouse',
+  };
+}
+
+function buildSession(role, name, canView = true) {
+  const permissions = permissionsForRole(role);
+  return {
+    role,
+    roleLabel: ROLE_LABELS[role] || role,
+    name,
+    canView,
+    // Keep canEdit mapped to procurement edit permission for backward compatibility
+    canEdit: permissions.procurement,
+    canEditAny: permissions.procurement || permissions.warehouse || permissions.fbaPlan,
+    permissions,
+  };
 }
 
 function signPayload(obj) {
@@ -73,34 +148,48 @@ export function parseCookies(req) {
   return out;
 }
 
+const VALID_STAFF_ROLES = new Set(['admin', 'buyer', 'ops', 'warehouse']);
+
 export function getSession(req) {
   const cookies = parseCookies(req);
   const authHdr = String(req.headers?.authorization || '');
   const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
-  const buyerRaw = bearer || cookies.pb_buyer || '';
-  const buyer = verifyToken(buyerRaw);
-  if (buyer && buyer.role === 'buyer') {
-    return { role: 'buyer', name: buyer.name || '采购员', canEdit: true, canView: true };
+  const staffRaw = bearer || cookies.pb_buyer || '';
+  const staff = verifyToken(staffRaw);
+  if (staff && VALID_STAFF_ROLES.has(staff.role)) {
+    return buildSession(staff.role, staff.name || ROLE_LABELS[staff.role], true);
   }
   const viewCode = getViewPasscode();
   if (!viewCode) {
-    return { role: 'viewer', name: '只读访客', canEdit: false, canView: true };
+    return buildSession('viewer', '只读访客', true);
   }
   const viewer = verifyToken(cookies.pb_view || '');
   if (viewer && viewer.role === 'viewer') {
-    return { role: 'viewer', name: '公司成员', canEdit: false, canView: true };
+    return buildSession('viewer', '公司成员', true);
   }
-  return { role: 'locked', name: '', canEdit: false, canView: false };
+  return buildSession('locked', '', false);
 }
 
-export function loginBuyer(passcode) {
+export function loginStaff(passcode) {
   const code = String(passcode || '').trim();
-  const map = parseBuyerTokens();
+  const map = parseAllStaffTokens();
   if (!code || !map.has(code)) return null;
-  const name = map.get(code);
+  const info = map.get(code);
   const exp = Date.now() + 30 * 86400 * 1000;
-  const token = signPayload({ role: 'buyer', name, exp });
-  return { name, token, cookie: `pb_buyer=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}` };
+  const token = signPayload({ role: info.role, name: info.name, exp });
+  const session = buildSession(info.role, info.name, true);
+  return {
+    ...session,
+    token,
+    cookie: `pb_buyer=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}`,
+  };
+}
+
+// Backward-compatible helper used by Chrome extension & procurement sync
+export function loginBuyer(passcode) {
+  const res = loginStaff(passcode);
+  if (!res || !res.permissions.procurement) return null;
+  return res;
 }
 
 export function loginViewer(passcode) {

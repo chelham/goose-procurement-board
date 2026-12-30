@@ -325,6 +325,159 @@ export function buildTemplateXlsx({ orders = [], stageLabelMap = {} }) {
   ]);
 }
 
+export function buildFbaPlanXlsx({ plan, channels = [], shops = [] }) {
+  const shopNameMap = Object.fromEntries((shops || []).map((s) => [s.id, s.name]));
+  const headers = [
+    '店铺',
+    'MSKU',
+    '本地SKU',
+    '国内仓实物',
+    'FBM预留',
+    '计划总发',
+    ...channels.map((c) => c.label),
+    '计划后余留',
+    '单重(g)',
+    '总重(kg)',
+    '多店铺',
+    '双SKU',
+    '季节',
+    '品名',
+    '备注',
+  ];
+  const colWidths = [14, 24, 20, 11, 10, 10, ...channels.map(() => 13), 12, 10, 10, 8, 8, 10, 32, 22];
+  const editCols = new Set(channels.map((_, idx) => 6 + idx));
+
+  const rows = (plan.items || []).map((r) => [
+    shopNameMap[r.shop] || r.shop,
+    r.msku || '',
+    r.sku || '',
+    Number(r.physicalQty || 0),
+    Number(r.fbmReserveQty || 0),
+    Number(r.rowTotal || 0),
+    ...channels.map((c) => Number(r.channels?.[c.id] || 0)),
+    Number(r.remainingAfterPlan || 0),
+    Number(r.weightG || 150),
+    Number(r.rowWeightKg || 0),
+    r.multiShop ? '是' : '',
+    r.dualSku ? '是' : '',
+    r.season || '',
+    r.name || '',
+    r.note || '',
+  ]);
+
+  const sheet1Xml = buildWorksheetXml({ headers, rows, colWidths, editCols, freezeHeader: true });
+
+  // Sheet 2: Packing & Linked Shipments Summary
+  const packHeaders = ['店铺', '渠道', '计划总件数', '总重(kg)', '预计箱数', '单箱均重(kg)', '整箱实发', '零头余数(回流本地)', '箱重提示'];
+  const packRows = [];
+  for (const s of shops || []) {
+    for (const c of channels || []) {
+      const p = plan.packingByShopChannel?.[s.id]?.[c.id];
+      if (!p || p.totalQty <= 0) continue;
+      packRows.push([
+        s.name,
+        c.label,
+        p.totalQty,
+        p.totalKg,
+        p.estBoxes,
+        p.avgBoxKg,
+        p.actualTotalQty,
+        p.totalRemainder,
+        p.weightWarning || '正常 (11-21kg)',
+      ]);
+    }
+  }
+  if ((plan.linkedShipments || []).length) {
+    packRows.push(['', '', '', '', '', '', '', '', '']);
+    packRows.push(['关联领星货件号', '目的仓', '渠道', '发货日期', '实发件数', '对账状态', '', '', '']);
+    for (const ls of plan.linkedShipments) {
+      packRows.push([ls.shipmentId, ls.destination || '', ls.channel || '', ls.date || '', Number(ls.totalQty || 0), ls.reconcileStatus || '', '', '', '']);
+    }
+  }
+
+  const sheet2Xml = buildWorksheetXml({
+    headers: packHeaders,
+    rows: packRows,
+    colWidths: [16, 18, 12, 11, 10, 14, 12, 20, 26],
+    editCols: new Set(),
+    freezeHeader: true,
+  });
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="3">
+    <font><sz val="11"/><name val="Microsoft YaHei"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/></font>
+    <font><b/><sz val="11"/><color rgb="FF7C2D12"/><name val="Microsoft YaHei"/></font>
+  </fonts>
+  <fills count="5">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF0D7A6F"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFFBEB"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFD6D3C9"/></left>
+      <right style="thin"><color rgb="FFD6D3C9"/></right>
+      <top style="thin"><color rgb="FFD6D3C9"/></top>
+      <bottom style="thin"><color rgb="FFD6D3C9"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="5">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="49" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="49" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="49" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>`;
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="FBA出库计划" sheetId="1" r:id="rId1"/>
+    <sheet name="分仓配箱与货件" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>`;
+
+  const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  return createZip([
+    { name: '[Content_Types].xml', data: contentTypesXml },
+    { name: '_rels/.rels', data: rootRelsXml },
+    { name: 'xl/workbook.xml', data: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', data: wbRelsXml },
+    { name: 'xl/styles.xml', data: stylesXml },
+    { name: 'xl/worksheets/sheet1.xml', data: sheet1Xml },
+    { name: 'xl/worksheets/sheet2.xml', data: sheet2Xml },
+  ]);
+}
+
 // ==================== XLSX & CSV PARSER (HANDLES EXCEL/WPS .XLSX + UTF-8/GBK .CSV) ====================
 function parseCsvText(text) {
   const clean = text.replace(/^\uFEFF/, '');

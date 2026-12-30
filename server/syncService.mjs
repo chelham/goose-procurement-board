@@ -1,6 +1,7 @@
 import { LingxingMcpClient } from './mcpClient.mjs';
 import { loadDb, saveDb, poTrackKey } from './store.mjs';
 import { sendArrivalCard, isFeishuConfigured } from './feishu.mjs';
+import { recordPoArrivalToWarehouse } from './inventoryService.mjs';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -420,6 +421,9 @@ export class ProcurementSyncService {
         // - wait >= 5 (partial arrival): auto-update non-arrived/non-closed stage to 'arrived' (✅ 已到货)!
         const delta = deltaByKey.get(o.key) || 0;
         const hasNewInbound = delta > 0;
+        if (hasNewInbound) {
+          recordPoArrivalToWarehouse({ sn: o.sn, sku: o.sku, delta, wh: o.wh });
+        }
         const hasUnackedArrival = arrived > Number(tr?.lastArrivedAck ?? 0);
 
         if (waitQty === 0) {
@@ -689,7 +693,7 @@ export class ProcurementSyncService {
       .sort((a, b) => (a.orderDate || '9999-99-99').localeCompare(b.orderDate || '9999-99-99') || a.sn.localeCompare(b.sn));
 
     return {
-      appVersion: '1.6',
+      appVersion: '2.0',
       baseDate: todayCn,
       lastSyncAt: db.cache.poFetchedAtMs ? new Date(db.cache.poFetchedAtMs).toISOString() : '',
       syncing: this.syncing,
@@ -698,9 +702,12 @@ export class ProcurementSyncService {
       priceHidden: true,
       session: {
         role: session.role,
+        roleLabel: session.roleLabel || session.role,
         name: session.name,
         canEdit: Boolean(session.canEdit),
+        canEditAny: Boolean(session.canEditAny),
         canView: Boolean(session.canView),
+        permissions: session.permissions || {},
       },
       seasons: SEASON_META,
       orders,

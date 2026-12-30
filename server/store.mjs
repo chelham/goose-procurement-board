@@ -7,12 +7,25 @@ const BAK_PATH = path.join(DATA_DIR, 'board-db.bak.json');
 
 function defaultDb() {
   return {
-    version: 1,
+    version: 2,
     poTrack: {},
     auditLog: [],
     arrivalSnapshot: { initialized: false, byKey: {} },
     arrivalHistory: {},
     pushHistory: [],
+    catalogOverrides: {},
+    warehouse: {
+      stockBySku: {},
+      ledger: [],
+      dailySnapshots: [],
+      shipmentEvents: {},
+      fbmDeductedByKey: {},
+      lastWarehouseSyncAt: '',
+      lastShipmentSyncAt: '',
+      lastFbmSyncAt: '',
+      lastSyncError: '',
+    },
+    fbaPlans: [],
     cache: {
       poFetchedAtMs: 0,
       orders: [],
@@ -49,6 +62,14 @@ export function loadDb() {
       state.arrivalSnapshot.byKey = state.arrivalSnapshot.byKey || {};
       state.arrivalHistory = state.arrivalHistory && typeof state.arrivalHistory === 'object' ? state.arrivalHistory : {};
       state.pushHistory = Array.isArray(state.pushHistory) ? state.pushHistory : [];
+      state.catalogOverrides = state.catalogOverrides && typeof state.catalogOverrides === 'object' ? state.catalogOverrides : {};
+      state.warehouse = Object.assign(defaultDb().warehouse, state.warehouse || {});
+      state.warehouse.stockBySku = state.warehouse.stockBySku && typeof state.warehouse.stockBySku === 'object' ? state.warehouse.stockBySku : {};
+      state.warehouse.ledger = Array.isArray(state.warehouse.ledger) ? state.warehouse.ledger : [];
+      state.warehouse.dailySnapshots = Array.isArray(state.warehouse.dailySnapshots) ? state.warehouse.dailySnapshots : [];
+      state.warehouse.shipmentEvents = state.warehouse.shipmentEvents && typeof state.warehouse.shipmentEvents === 'object' ? state.warehouse.shipmentEvents : {};
+      state.warehouse.fbmDeductedByKey = state.warehouse.fbmDeductedByKey && typeof state.warehouse.fbmDeductedByKey === 'object' ? state.warehouse.fbmDeductedByKey : {};
+      state.fbaPlans = Array.isArray(state.fbaPlans) ? state.fbaPlans : [];
       state.cache = Object.assign(defaultDb().cache, state.cache || {});
       state.cache.poReceiveBySn = state.cache.poReceiveBySn && typeof state.cache.poReceiveBySn === 'object' ? state.cache.poReceiveBySn : {};
       return state;

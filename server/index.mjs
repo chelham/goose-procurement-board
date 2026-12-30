@@ -2,12 +2,27 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT_DIR, getLanAddresses } from './env.mjs';
-import { getSession, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.mjs';
+import { getSession, loginStaff, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.mjs';
 import { loadDb, updatePoTrack } from './store.mjs';
 import { ProcurementSyncService } from './syncService.mjs';
-import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
-import { buildTemplateXlsx, parseSpreadsheetBuffer, normalizeStageInput, normalizeDateInput } from './excel.mjs';
+import { isFeishuConfigured, shouldPushManualStage, sendManualMilestoneCard, sendStatusSummaryCard, sendTestCard, sendWarehouseDailyCard } from './feishu.mjs';
+import { buildTemplateXlsx, buildFbaPlanXlsx, parseSpreadsheetBuffer, normalizeStageInput, normalizeDateInput } from './excel.mjs';
 import { applyBitableRecords, normalizeSupplier } from './bitableSync.mjs';
+import {
+  getWarehousePayload,
+  getFbaPlansPayload,
+  adjustWarehouseStock,
+  updateFbmReserve,
+  updateCatalogItem,
+  syncWarehouseAndShipmentsFromLingxing,
+  resolveShipmentAnomaly,
+  recordDailyResidualSnapshot,
+  createFbaPlan,
+  upsertFbaPlanItem,
+  deleteFbaPlanItem,
+  updateFbaPlanStatus,
+  applyPlanPackingRounding,
+} from './inventoryService.mjs';
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3500);
@@ -129,7 +144,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, result, cors);
     }
 
-    // 1. Static Frontend HTML
+    // 1. Static Frontend HTML & JS
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
       const html = fs.readFileSync(HTML_PATH, 'utf8');
       res.writeHead(200, {
@@ -139,23 +154,42 @@ const server = http.createServer(async (req, res) => {
       res.end(html);
       return;
     }
+    if (req.method === 'GET' && pathname === '/supply-chain.js') {
+      const jsPath = path.join(ROOT_DIR, 'public', 'supply-chain.js');
+      const js = fs.readFileSync(jsPath, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(js);
+      return;
+    }
 
-    // 2. Auth: Login (buyer or viewer)
+    // 2. Auth: Login (admin / buyer / ops / warehouse / viewer)
     if (req.method === 'POST' && pathname === '/api/auth/login') {
       const body = await readJsonBody(req);
-      const mode = body.type === 'viewer' ? 'viewer' : 'buyer';
+      const mode = body.type === 'viewer' ? 'viewer' : 'staff';
       if (mode === 'viewer') {
         const ok = loginViewer(body.passcode);
         if (!ok) return sendJson(res, 401, { ok: false, error: '公司查阅口令不正确' });
         const headers = ok.cookie ? { 'Set-Cookie': ok.cookie } : {};
-        return sendJson(res, 200, { ok: true, role: 'viewer', name: '公司成员', canEdit: false, canView: true }, headers);
+        return sendJson(res, 200, { ok: true, role: 'viewer', roleLabel: '公司成员', name: '公司成员', canEdit: false, canEditAny: false, canView: true, permissions: {} }, headers);
       }
-      const ok = loginBuyer(body.passcode);
-      if (!ok) return sendJson(res, 401, { ok: false, error: '采购编辑口令不正确' });
+      const ok = loginStaff(body.passcode);
+      if (!ok) return sendJson(res, 401, { ok: false, error: '角色编辑口令不正确（请向管理员确认采购/运营/仓管口令）' });
       return sendJson(
         res,
         200,
-        { ok: true, role: 'buyer', name: ok.name, canEdit: true, canView: true },
+        {
+          ok: true,
+          role: ok.role,
+          roleLabel: ok.roleLabel,
+          name: ok.name,
+          canEdit: ok.canEdit,
+          canEditAny: ok.canEditAny,
+          canView: true,
+          permissions: ok.permissions,
+        },
         { 'Set-Cookie': ok.cookie }
       );
     }
@@ -475,9 +509,198 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // ==================== SECTION 2: DOMESTIC WAREHOUSE STOCK & FBA/FBM SPLIT ====================
+    if (req.method === 'GET' && pathname === '/api/warehouse') {
+      if (!session.canView) return sendJson(res, 401, { ok: false, error: '需要登录' });
+      return sendJson(res, 200, { ok: true, session, ...getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/warehouse/adjust') {
+      if (!session.permissions?.warehouse) {
+        return sendJson(res, 403, { ok: false, error: '仅【仓管】或【管理员】登录后可盘点校准/调账' });
+      }
+      const body = await readJsonBody(req);
+      const resAdj = adjustWarehouseStock({
+        sku: body.sku,
+        mode: body.mode || 'set',
+        qty: body.qty,
+        note: body.note || '',
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, result: resAdj, warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/warehouse/fbm-reserve') {
+      if (!session.permissions?.fbmReserve) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】【仓管】或【管理员】可调整 FBM 安全预留池' });
+      }
+      const body = await readJsonBody(req);
+      const resFbm = updateFbmReserve({
+        sku: body.sku,
+        fbmReserveQty: body.fbmReserveQty,
+        note: body.note,
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, result: resFbm, warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/warehouse/catalog') {
+      if (!session.permissions?.fbaPlan && !session.permissions?.warehouse) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】【仓管】或【管理员】可维护鹅服 MSKU/克重/季节' });
+      }
+      const body = await readJsonBody(req);
+      const resCat = updateCatalogItem(body);
+      return sendJson(res, 200, { ok: true, result: resCat, warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/warehouse/sync') {
+      if (!session.permissions?.sync) {
+        return sendJson(res, 403, { ok: false, error: '请先使用角色口令登录后再同步领星货件与库存' });
+      }
+      const body = await readJsonBody(req).catch(() => ({}));
+      const r = await syncWarehouseAndShipmentsFromLingxing(syncService.client, {
+        daysBack: Number(body.daysBack || 3),
+        actor: `${session.name}(领星同步)`,
+      });
+      return sendJson(res, 200, { ...r, warehouse: getWarehousePayload(), fbaPlans: getFbaPlansPayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/warehouse/shipment/resolve') {
+      if (!session.permissions?.warehouse) {
+        return sendJson(res, 403, { ok: false, error: '仅【仓管】或【管理员】可复核/处理领星出库异常' });
+      }
+      const body = await readJsonBody(req);
+      const ev = resolveShipmentAnomaly({
+        shipmentId: body.shipmentId,
+        action: body.action,
+        note: body.note || '',
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, shipment: ev, warehouse: getWarehousePayload(), fbaPlans: getFbaPlansPayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/warehouse/snapshot') {
+      if (!session.permissions?.warehouse && !session.permissions?.fbaPlan) {
+        return sendJson(res, 403, { ok: false, error: '仅【仓管】【运营】或【管理员】可记录余留库存快照' });
+      }
+      const body = await readJsonBody(req).catch(() => ({}));
+      const snap = recordDailyResidualSnapshot({
+        trigger: body.trigger || '手动记录当日当地余留库存快照',
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, snapshot: snap, warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/feishu/warehouse') {
+      if (!session.permissions?.feishu) {
+        return sendJson(res, 403, { ok: false, error: '请先登录后再推送国内仓库存汇总到飞书' });
+      }
+      const wh = getWarehousePayload();
+      const r = await sendWarehouseDailyCard({
+        summary: wh.summary,
+        latestSnapshot: wh.dailySnapshots?.[0] || null,
+        anomalies: wh.pendingAnomalies || [],
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, r.ok ? 200 : 400, r);
+    }
+
+    // ==================== SECTION 3: FBA OUTBOUND PLAN & PACKING ====================
+    if (req.method === 'GET' && pathname === '/api/fba-plans') {
+      if (!session.canView) return sendJson(res, 401, { ok: false, error: '需要登录' });
+      return sendJson(res, 200, { ok: true, session, ...getFbaPlansPayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/fba-plans') {
+      if (!session.permissions?.fbaPlan) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】或【管理员】可新建 FBA 出库计划批次' });
+      }
+      const body = await readJsonBody(req);
+      const plan = createFbaPlan({
+        batchDate: body.batchDate,
+        title: body.title,
+        copyFromPlanId: body.copyFromPlanId || '',
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, plan, fbaPlans: getFbaPlansPayload(), warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/fba-plans/item') {
+      if (!session.permissions?.fbaPlan) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】或【管理员】可编辑 FBA 出库计划' });
+      }
+      const body = await readJsonBody(req);
+      const r = upsertFbaPlanItem({
+        planId: body.planId,
+        itemId: body.itemId,
+        shop: body.shop,
+        sku: body.sku,
+        msku: body.msku,
+        channels: body.channels,
+        note: body.note,
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, item: r.item, fbaPlans: getFbaPlansPayload(), warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/fba-plans/item/delete') {
+      if (!session.permissions?.fbaPlan) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】或【管理员】可删除计划行' });
+      }
+      const body = await readJsonBody(req);
+      deleteFbaPlanItem({ planId: body.planId, itemId: body.itemId, actor: `${session.name}(${session.roleLabel})` });
+      return sendJson(res, 200, { ok: true, fbaPlans: getFbaPlansPayload(), warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/fba-plans/status') {
+      if (!session.permissions?.fbaPlan) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】或【管理员】可修改计划状态' });
+      }
+      const body = await readJsonBody(req);
+      updateFbaPlanStatus({
+        planId: body.planId,
+        status: body.status,
+        title: body.title,
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, fbaPlans: getFbaPlansPayload(), warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/fba-plans/round-packing') {
+      if (!session.permissions?.fbaPlan) {
+        return sendJson(res, 403, { ok: false, error: '仅【运营/物流】或【管理员】可执行整箱取整/余数回流' });
+      }
+      const body = await readJsonBody(req);
+      const r = applyPlanPackingRounding({
+        planId: body.planId,
+        shop: body.shop,
+        channelId: body.channelId,
+        targetBoxKg: Number(body.targetBoxKg || 23),
+        actor: `${session.name}(${session.roleLabel})`,
+      });
+      return sendJson(res, 200, { ok: true, returnedTotal: r.returnedTotal, fbaPlans: getFbaPlansPayload(), warehouse: getWarehousePayload() });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/fba-plans/export.xlsx') {
+      if (!session.canView) return sendJson(res, 401, { ok: false, error: '需要登录' });
+      const planId = url.searchParams.get('planId') || '';
+      const payload = getFbaPlansPayload();
+      const plan = payload.plans.find((p) => p.id === planId) || payload.plans[0];
+      if (!plan) return sendJson(res, 404, { ok: false, error: '暂无可导出的 FBA 发货计划' });
+      const xlsxBuf = buildFbaPlanXlsx({ plan, channels: payload.channels, shops: payload.shops });
+      const fileName = `${plan.title || 'FBA出库计划'}-${plan.batchDate}.xlsx`;
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="fba-plan-${plan.batchDate}.xlsx"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(xlsxBuf);
+      return;
+    }
+
     // 9. Healthcheck
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, version: '1.0', feishu: isFeishuConfigured() });
+      return sendJson(res, 200, { ok: true, version: '2.0', feishu: isFeishuConfigured() });
     }
 
     sendJson(res, 404, { ok: false, error: 'Not Found' });
@@ -490,7 +713,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, async () => {
   const lans = getLanAddresses();
   console.log('============================================================');
-  console.log('  Goose Procurement Logistics Board v1.0 (LAN Collaborative)');
+  console.log('  Goose Supply Chain Board v2.0 (采购 + 国内仓库存 + FBA计划)');
   console.log('============================================================');
   console.log(`  Local URL : http://localhost:${PORT}`);
   if (lans.length) {
@@ -503,19 +726,18 @@ server.listen(PORT, HOST, async () => {
   console.log('  Price Mask: STRICTLY HIDDEN (zero price/cost fields exposed)');
   console.log('============================================================');
 
-  // Initial background sync on startup
-  if (syncService.client.isConfigured()) {
-    syncService.syncPurchaseOrders({ force: false, triggerPush: true }).then((r) => {
-      console.log('[Startup Sync]', JSON.stringify(r));
-    });
-  }
+  const runFullSync = async (label, forcePo = false) => {
+    if (!syncService.client.isConfigured()) return;
+    const rPo = await syncService.syncPurchaseOrders({ force: forcePo, triggerPush: true });
+    const rWh = await syncWarehouseAndShipmentsFromLingxing(syncService.client, { daysBack: 3, actor: '领星定时同步' });
+    console.log(`[${label}]`, new Date().toLocaleTimeString('zh-CN', { hour12: false }), JSON.stringify({ po: rPo, wh: rWh }));
+  };
 
-  // Periodic background sync + Feishu arrival auto-push
+  // Initial background sync on startup
+  runFullSync('Startup Sync', false);
+
+  // Periodic background sync + Feishu arrival auto-push + FBA/FBM warehouse reconciliation
   setInterval(() => {
-    if (syncService.client.isConfigured()) {
-      syncService.syncPurchaseOrders({ force: true, triggerPush: true }).then((r) => {
-        console.log('[Scheduled Sync]', new Date().toLocaleTimeString('zh-CN', { hour12: false }), JSON.stringify(r));
-      });
-    }
+    runFullSync('Scheduled Sync', true);
   }, SYNC_MINUTES * 60 * 1000);
 });
