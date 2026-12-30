@@ -5,7 +5,7 @@ import { CLOUD, ROOT_DIR, getLanAddresses } from './env.mjs';
 import { validateConfig, getSession, loginBuyer, loginViewer, logoutBuyerCookie } from './auth.mjs';
 import { batch, loadDb, updatePoTrack } from './store.mjs';
 import { ProcurementSyncService } from './syncService.mjs';
-import { isFeishuConfigured, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
+import { shouldPushManualStage, sendManualMilestoneCard, isFeishuConfigured, sendStatusSummaryCard, sendTestCard } from './feishu.mjs';
 import { buildTemplateXlsx, parseSpreadsheetBuffer, normalizeStageInput, normalizeDateInput } from './excel.mjs';
 import { applyBitableRecords, normalizeSupplier } from './bitableSync.mjs';
 
@@ -246,12 +246,23 @@ const server = http.createServer(async (req, res) => {
         actor: session.name,
       });
 
-      // Per-edit Feishu push is intentionally disabled to prevent chat spam.
-      // Buyers batch-update orders and push one grouped summary card via POST /api/feishu/summary.
+      let feishuPushed = false;
+      if (isFeishuConfigured() && shouldPushManualStage() && body.stage !== undefined &&
+          resUpd.changed && resUpd.prev.stage !== resUpd.record.stage) {
+        try {
+          const sent = await sendManualMilestoneCard({
+            order, stageLabel: STAGE_LABELS[resUpd.record.stage],
+            actor: session.name, eta: resUpd.record.eta,
+          });
+          feishuPushed = !!sent.ok;
+        } catch {
+          console.error('Manual Feishu delivery failed');
+        }
+      }
       return sendJson(res, 200, {
         ok: true,
         record: resUpd.record,
-        feishuPushed: false,
+        feishuPushed,
       });
     }
 
@@ -577,4 +588,11 @@ server.listen(PORT, HOST, async () => {
   setInterval(maintain,60000);
 });
 
-for (const sig of ['SIGTERM','SIGINT']) process.once(sig,()=>server.close(()=>{closeDatabase();process.exit(0)}));
+function shutdown() {
+  server.close(() => {
+    closeDatabase();
+    process.exit(0);
+  });
+}
+for (const sig of ['SIGTERM','SIGINT']) process.once(sig, shutdown);
+if (process.send) process.once('disconnect', shutdown);

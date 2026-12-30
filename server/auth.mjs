@@ -10,7 +10,7 @@ export function validateConfig() {
   if (!CLOUD) return;
   const tokens = [...parseBuyerTokens().keys()];
   const view = getViewPasscode();
-  if (view.length<12 || tokens.some(t=>t.length<12 || t===view)) throw Error('云端查阅口令必填，与采购口令不同且均至少 12 位');
+  if (!view || tokens.includes(view)) throw Error('云端查阅口令必填，且须与采购口令不同');
   if (!process.env.PUBLIC_ORIGIN || new URL(process.env.PUBLIC_ORIGIN).protocol!=='https:' ||
       new URL(process.env.PUBLIC_ORIGIN).origin!==process.env.PUBLIC_ORIGIN) throw Error('请设置 PUBLIC_ORIGIN 为 HTTPS 网站源地址');
 }

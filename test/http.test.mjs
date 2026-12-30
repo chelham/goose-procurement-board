@@ -16,7 +16,7 @@ test('云端启动、登录隔离、乐观锁、预览冲突、恢复',async t=>
   listener.close();
   const origin='https://board.invalid';
   const env={...process.env,HOST:'127.0.0.1',PORT:String(port),DATA_DIR:dir,BOARD_MODE:'cloud',PUBLIC_ORIGIN:origin,
-    VIEW_PASSCODE:'',BUYER_TOKENS:'buyer:buyer-test-only',LINGXING_MCP_KEY:'',FEISHU_WEBHOOK_URL:'',SEASON_DEADLINES:'{}'};
+    VIEW_PASSCODE:'',BUYER_TOKENS:'buyer:123456',LINGXING_MCP_KEY:'',FEISHU_WEBHOOK_URL:'',SEASON_DEADLINES:'{}'};
   const run=(args)=>spawnSync(process.execPath,args,{env,encoding:'utf8',timeout:5000});
   const bad=run(['server/index.mjs']);
   assert.notEqual(bad.status,0);
@@ -24,7 +24,7 @@ test('云端启动、登录隔离、乐观锁、预览冲突、恢复',async t=>
   env.VIEW_PASSCODE='viewer-test-only';
   const key='PO1_HM100000';
   writeFileSync(join(dir,'board-db.json'),JSON.stringify({cache:{orders:[{sn:'PO1',sku:'HM100000',key,qty:10,wait:10,arrived:0,orderDate:'2026-01-01',remark:'private'}]},poTrack:{[key]:{note:'private'}}}));
-  const child=spawn(process.execPath,['server/index.mjs'],{env,stdio:['ignore','pipe','inherit']});
+  const child=spawn(process.execPath,['server/index.mjs'],{env,stdio:['ignore','pipe','inherit','ipc']});
   t.after(()=>{if(child.exitCode===null&&!child.killed)child.kill()});
   await once(child.stdout,'data');
   const base='http://127.0.0.1:'+port;
@@ -40,7 +40,7 @@ test('云端启动、登录隔离、乐观锁、预览冲突、恢复',async t=>
   assert.equal((await request('/api/overview')).status,401);
   assert.equal((await request('/api/auth/login',{type:'viewer',passcode:env.VIEW_PASSCODE},'',{origin:'https://other.invalid'})).status,403);
   const view=await login('viewer',env.VIEW_PASSCODE);
-  const buyer=await login('buyer','buyer-test-only');
+  const buyer=await login('buyer','123456');
   assert.equal((await request('/api/overview',null,view)).status,200);
   assert.doesNotMatch(await (await request('/api/board',null,view)).text(),/private/);
   assert.equal((await request('/api/po/update',{},view)).status,403);
@@ -53,7 +53,9 @@ test('云端启动、登录隔离、乐观锁、预览冲突、恢复',async t=>
   assert.equal((await request('/api/po/import',{...file,revision:preview.revision},buyer)).status,200);
   assert.equal((await request('/api/po/import',{...file,revision:preview.revision},buyer)).status,409);
   assert.equal((await request('/api/auth/logout',{},view)).headers.getSetCookie().length,2);
-  child.kill();await once(child,'exit');
+  const exited = once(child,'exit');
+  child.disconnect(); // Windows kill() skips SQLite cleanup.
+  await exited;
   const copy=join(dir,'backups',readdirSync(join(dir,'backups')).find(f=>f.startsWith('daily-')));
   const restored=run(['scripts/restore.mjs',copy,'--apply']);
   assert.equal(restored.status,0,restored.stderr);

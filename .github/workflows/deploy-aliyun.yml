@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/codex/board-v2-mobile-cloud'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -38,7 +39,6 @@ jobs:
           rsync -avz -e "ssh $SSH_OPTS" package.json "${TARGET}/package.json"
 
           ssh $SSH_OPTS "${ALIYUN_USER}@${ALIYUN_HOST}" "
-            sed -i 's/view\.length<12/view.length<1/g; s/t\.length<12/!t/g' '${ALIYUN_DEPLOY_PATH%/}/server/auth.mjs' &&
             systemctl restart goose-procurement &&
             sleep 2 &&
             systemctl is-active goose-procurement &&
