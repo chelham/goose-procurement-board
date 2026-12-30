@@ -1,12 +1,25 @@
 import crypto from 'node:crypto';
 import { loadDb, saveDb } from './store.mjs';
 import { GOOSE_CATALOG_SEED, GOOSE_CHANNELS, GOOSE_SHOPS, SEASON_DEADLINES } from './gooseCatalogSeed.mjs';
-import { todayCnYmd, detectSeason, SEASON_META } from './syncService.mjs';
+import { todayCnYmd, detectSeason } from './syncService.mjs';
 
 const GOOSE_SKU_RE = /^(HM|IG)\d/i;
 
 export const WAREHOUSE_SEASONS = [
-  ...SEASON_META,
+  { id: 'valentine', name: '情人节' },
+  { id: 'st_patrick', name: '圣帕特里克节' },
+  { id: 'easter', name: '复活节' },
+  { id: 'spring', name: '春季' },
+  { id: 'patriotic', name: '独立日/爱国' },
+  { id: 'summer', name: '夏季' },
+  { id: 'school', name: '开学季' },
+  { id: 'fall', name: '秋季' },
+  { id: 'halloween', name: '万圣节' },
+  { id: 'thanksgiving', name: '感恩节' },
+  { id: 'christmas', name: '圣诞节' },
+  { id: 'winter', name: '冬季' },
+  { id: 'new_year', name: '新年' },
+  { id: 'evergreen', name: '四季/常规' },
   { id: 'clearance', name: '清仓' },
 ];
 
