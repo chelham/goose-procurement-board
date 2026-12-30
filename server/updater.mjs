@@ -47,27 +47,31 @@ async function run() {
     }
   }
 
+  const isWin = process.platform === 'win32';
+  const archiveUrl = isWin
+    ? ZIP_URL
+    : `https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz`;
   console.log(`[INFO] Downloading latest ${REPO} (${BRANCH})...`);
-  const resp = await fetch(ZIP_URL, { redirect: 'follow' });
+  const resp = await fetch(archiveUrl, { redirect: 'follow' });
   if (!resp.ok) throw new Error(`Download failed: HTTP ${resp.status}`);
   const buf = Buffer.from(await resp.arrayBuffer());
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-upd-'));
-  const zipPath = path.join(tmpDir, 'latest.zip');
+  const archivePath = path.join(tmpDir, isWin ? 'latest.zip' : 'latest.tar.gz');
   const extractDir = path.join(tmpDir, 'extracted');
-  fs.writeFileSync(zipPath, buf);
+  fs.writeFileSync(archivePath, buf);
   fs.mkdirSync(extractDir, { recursive: true });
 
-  if (process.platform === 'win32') {
-    execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`], { stdio: 'inherit' });
+  if (isWin) {
+    execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`], { stdio: 'inherit' });
   } else {
-    execFileSync('unzip', ['-qo', zipPath, '-d', extractDir], { stdio: 'inherit' });
+    execFileSync('tar', ['-xzf', archivePath, '-C', extractDir], { stdio: 'inherit' });
   }
 
   const topEntries = fs.readdirSync(extractDir).filter((n) => fs.statSync(path.join(extractDir, n)).isDirectory());
   if (!topEntries.length) throw new Error('Unexpected archive structure');
   const updated = copyTreeSafe(path.join(extractDir, topEntries[0]), ROOT_DIR, true);
   fs.rmSync(tmpDir, { recursive: true, force: true });
-  console.log(`\n[OK] Updated ${updated} files! Your .env and data/ were NOT modified.`);
+  console.log(`\n[OK] Updated ${updated} files! Your .env, data/ and bin/ were NOT modified.`);
 }
 
 run().catch((err) => {
