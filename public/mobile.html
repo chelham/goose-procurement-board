@@ -3,24 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#f4f6f3">
+<meta name="theme-color" content="#f4f6fa">
 <title>鹅服采购 · 进度看板</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f4f6f3;color:#182f31;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
-:root{--accent:#006e62;--line:#dde5df;--muted:#607471}
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#182235;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+:root{--accent:#1264cf;--line:#e3e8f1;--muted:#63718a}
 button,input,select,a{font:inherit;color:inherit;min-width:0;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
 a{text-decoration:none}button{padding:0}button:active{opacity:.7}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #00a580}
 [hidden]{display:none!important}svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.75;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
 main{max-width:960px;margin:auto;padding:calc(14px + env(safe-area-inset-top)) 16px calc(105px + env(safe-area-inset-bottom))}
 .row,header,nav,.metrics,.field,.tabs{display:flex;align-items:center}.row>*+*,.field>*+*{margin-left:10px}.tabs>*+*{margin-left:18px}.row>div{min-width:0}header,.spread{justify-content:space-between}
-header{margin-bottom:16px}header b{font-size:17px;letter-spacing:.3px}.logo{width:39px;height:39px;border-radius:13px;color:white;background:#006d60;display:grid;place-items:center}.logo svg{width:30px;height:30px}
+header{margin-bottom:16px}header b{font-size:17px;letter-spacing:.3px}.logo{width:39px;height:39px;border-radius:13px;color:white;background:#1264cf;display:grid;place-items:center}.logo svg{width:30px;height:30px}
 small,.muted,.hint{font-size:12px;color:var(--muted)}.hint{margin:10px 0;line-height:1.7}
 .icon{display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;width:40px;height:40px;background:white}
 h1,h2,h3,p{margin:0}h1{font-size:23px;margin:16px 0 8px;letter-spacing:-.5px}h2{font-size:17px;margin:18px 0 10px}h3{font-size:15px}
 .panel,.card,.field,.filters select,dialog{border:1px solid var(--line);border-radius:17px;background:white}
-.panel{padding:16px;margin:12px 0}.metrics{padding:16px 4px;border-radius:18px;background:#084e47;color:white;gap:0;margin-bottom:16px}
-.metrics div{flex:1;text-align:center;border-right:1px solid #ffffff29}.metrics div:last-child{border:0}.metrics small{color:#c1e5de;display:block}.metrics b{font-size:clamp(19px,5.8vw,27px);font-weight:600;display:block;margin-top:2px;letter-spacing:-.5px}
-.field{padding:0 12px;height:45px;border-radius:13px;color:var(--muted)}input{width:100%;height:43px;outline:none;font-size:16px;color:#183d39}
+.panel{padding:16px;margin:12px 0}.metrics{padding:16px 4px;border-radius:18px;background:#245da7;color:white;gap:0;margin-bottom:16px}
+.metrics div{flex:1;text-align:center;border-right:1px solid #ffffff29}.metrics div:last-child{border:0}.metrics small{color:#deebff;display:block}.metrics b{font-size:clamp(19px,5.8vw,27px);font-weight:600;display:block;margin-top:2px;letter-spacing:-.5px}
+.field{padding:0 12px;height:45px;border-radius:13px;color:var(--muted)}input{width:100%;height:43px;outline:none;font-size:16px;color:#182235}
 .filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:9px 0 12px}
 .filters select{height:40px;padding:0 7px;font-size:13px;border-radius:11px;text-overflow:ellipsis}
 .tabs{border-bottom:1px solid var(--line);margin-bottom:13px}.tabs button{padding:8px 1px 10px;color:var(--muted);border-bottom:2px solid transparent}
@@ -34,7 +34,7 @@ h1,h2,h3,p{margin:0}h1{font-size:23px;margin:16px 0 8px;letter-spacing:-.5px}h2{
 .tags .badge{margin:2px}.tags{display:flex;flex-wrap:wrap;margin-top:10px}.warn,#error{color:#ac450f;background:#fff1e4}
 #error{padding:10px 12px;border-radius:10px;margin:10px 0}#error:empty{display:none}.red{color:#b64215}
 nav{position:fixed;bottom:0;left:0;right:0;background:#fffffff5;backdrop-filter:blur(20px);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom));justify-content:center;gap:0}
-nav button{color:#607471;flex:1;max-width:200px;display:grid;justify-items:center;gap:3px;font-size:12px;min-height:51px;align-content:center}
+nav button{color:#63718a;flex:1;max-width:200px;display:grid;justify-items:center;gap:3px;font-size:12px;min-height:51px;align-content:center}
 nav button.on{color:#00695d;font-weight:650}nav button.on svg{stroke-width:2.4}
 .action{display:block;width:100%;padding:12px 5px;border-radius:12px;background:var(--accent);color:white;text-align:center;margin:12px 0 0}
 .soft{background:#e1eee9;color:#12534d}.detail{display:flex;justify-content:space-between;gap:15px;padding:11px 0;border-bottom:1px solid #edf0ec;overflow-wrap:anywhere}.detail span{color:var(--muted);flex:none}.detail b{font-weight:550;text-align:right}
@@ -44,6 +44,18 @@ dialog::backdrop{background:#09282373}dialog header{position:sticky;top:0;backgr
 #login{max-width:410px;margin:12vh auto}#login input{border:1px solid var(--line);padding:8px 12px;border-radius:9px;margin-top:20px}
 @media(min-width:700px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}main{padding:28px 26px 110px}.metrics{padding:22px}.card:hover{border-color:#82ad9f}h1{font-size:27px}}
 @media(max-width:360px){main{padding-left:10px;padding-right:10px}.tabs>*+*{margin-left:11px}.card{padding:11px}.filters select{padding:0 3px}.metrics b{font-size:18px}}
+
+body {background:linear-gradient(150deg,#deedff,transparent 280px),linear-gradient(220deg,#eee7ff,transparent 320px),#f4f6fa}
+.logo {background:linear-gradient(145deg,#54c4fa,#386eec 68%,#806fea)}
+.metrics {background:linear-gradient(118deg,#155cbf,#5464cc)}
+.panel,.card,.metrics {box-shadow:0 3px 12px #26437308,0 1px 2px #26437306}
+.field {border-radius:24px;transition:box-shadow .25s,border-color .25s}
+.field:focus-within {box-shadow:-6px 2px 19px #5cbcff45,0 3px 12px #b299ff47,7px 0 17px #ff96cb44;border-color:#a9c4ff}
+@media(prefers-reduced-motion:no-preference){
+  dialog[open]{animation:show-detail .22s ease-out}
+  @keyframes show-detail{from{opacity:0;transform:translateY(12px)}}
+  nav button,.tabs button{transition:color .18s,border-color .18s}
+}
 </style>
 </head>
 <body>
@@ -62,7 +74,7 @@ dialog::backdrop{background:#09282373}dialog header{position:sticky;top:0;backgr
 <label class="field"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="q" aria-label="搜索采购明细" placeholder="搜索单号、SKU、品名、运营"></label>
 <div class="filters"><select id="factory" aria-label="工厂"></select><select id="season" aria-label="季节"></select><select id="status" aria-label="进度"></select></div>
 <div id="tabs" class="tabs"></div>
-<div class="row spread"><span class="hint" id="count"></span><button id="clear" style="color:#006e62;padding:8px 0">清除筛选</button></div>
+<div class="row spread"><span class="hint" id="count"></span><button id="clear" style="color:#1264cf;padding:8px 0">清除筛选</button></div>
 <div id="orders" class="grid"></div>
 <button id="more" class="action soft" hidden>加载更多</button>
 </div>
