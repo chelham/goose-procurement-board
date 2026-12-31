@@ -55,7 +55,9 @@ jobs:
           check server/mcpClient.mjs 9eb383a4060cf92af421c773b92ad96172ffb0ae bd1ec0d422cecd61d6545835721379bd3800994a
           check public/supply-chain.js b333517cf2ea90df7c0cc90e1c7151d28aa86d66 469c82796646fd62b39fd760a5bed440022722b6
           mkdir -m 700 "$stage/probe"
-          DATA_DIR="$stage/probe" timeout 150 "/proc/$pid/exe" --input-type=module 2>"$stage/error" <<'JS' || { echo "Probe: failed $?"; grep -Eo '(SyntaxError|TypeError|ReferenceError|ERR_[A-Z_]+|ENOENT|EACCES)' "$stage/error" | head -3 || true; exit 1; }
+          config=$(systemctl show goose-procurement -p EnvironmentFiles --value | awk 'NR==1{print $1}')
+          [[ "$config" == /* && -f "$config" ]] || { echo 'Probe: no service environment file'; exit 1; }
+          DATA_DIR="$stage/probe" timeout 150 "/proc/$pid/exe" --env-file="$config" --input-type=module 2>"$stage/error" <<'JS' || { echo "Probe: failed $?"; grep -Eo '(SyntaxError|TypeError|ReferenceError|ERR_[A-Z_]+|ENOENT|EACCES)' "$stage/error" | head -3 || true; exit 1; }
           import {DATA_DIR} from './server/env.mjs';
           import {LingxingMcpClient} from './server/mcpClient.mjs';
           console.log('Probe: loaded');
@@ -74,5 +76,6 @@ jobs:
           const warn=(r.warnings||[]).join(' ');
           console.log('Probe: '+(r.skipped?'unconfigured':/店铺 SID/.test(warn)?'no SID':r.shipmentsReserved?'reservation detected':r.shipmentsFetched?'shipments detected':warn?'query warning':'empty'));
           for(const token of ['未匹配 MSKU','缺少货件明细','返回格式异常','数量不明确','货件同步提示','未找到已发布工具']) if(warn.includes(token)) console.log('Probe: '+token);
+          if(r.skipped || !r.shipmentsReserved) process.exitCode=1;
           JS
           REMOTE
