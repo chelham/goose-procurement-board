@@ -1,0 +1,79 @@
+name: Deploy FBA reservation patch
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fba-patch.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: deploy-procurement-aliyun
+jobs:
+  patch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5759bbb7736c4c771cf12e80c3031837d4eedd05
+          persist-credentials: false
+      - run: node --test test/reserve.test.mjs
+      - name: Verify installed version, back up and patch only FBA files
+        env:
+          HOST: ${{ secrets.ALIYUN_HOST }}
+          USERNAME: ${{ secrets.ALIYUN_USER }}
+          KEY: ${{ secrets.ALIYUN_SSH_KEY }}
+          PORT: ${{ secrets.ALIYUN_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$KEY" > "$key"
+          unset KEY
+          remote() {
+            ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -i "$key" -p "$PORT" "$USERNAME@$HOST" "$@"
+          }
+          stage=$(remote 'mktemp -d /tmp/goose-fba.XXXXXXXX')
+          [[ "$stage" =~ ^/tmp/goose-fba\.[a-zA-Z0-9]{8}$ ]]
+          tar czf - server/inventoryService.mjs server/mcpClient.mjs public/supply-chain.js | remote "tar xzf - -C $stage"
+          remote "bash -s -- $stage" <<'REMOTE'
+          set -euo pipefail
+          stage=$1
+          trap 'rm -rf -- "$stage"' EXIT
+          cd /opt/goose-procurement
+          systemctl is-active --quiet goose-procurement
+          pid=$(systemctl show -p MainPID --value goose-procurement)
+          [[ $(readlink -f "/proc/$pid/cwd") == "$PWD" ]]
+          check() {
+            [[ -f "$1" && ! -L "$1" ]] || { echo "Missing $1"; exit 1; }
+            hash=$({ printf 'blob %s\0' "$(stat -c %s "$1")"; cat "$1"; } | sha1sum | cut -d' ' -f1)
+            [[ "$hash" == "$2" || "$hash" == "$3" ]] || { echo "Unexpected version: $1"; exit 1; }
+          }
+          check server/index.mjs 04e95c6d654e31a5099eeba0f4c6b83e8fb2f5b4 04e95c6d654e31a5099eeba0f4c6b83e8fb2f5b4
+          check server/store.mjs eb6069debe7680e0faec5483c685dbba5bcdbecb eb6069debe7680e0faec5483c685dbba5bcdbecb
+          check server/inventoryService.mjs 4754cbd936f6a38def4b810495286a39b4b81ba5 9589634d04ddce715c92fd7ac861b76da97b1a74
+          check server/mcpClient.mjs 7f047827827361413ab7cd65e146ea89861d68ae 9eb383a4060cf92af421c773b92ad96172ffb0ae
+          check public/supply-chain.js b333517cf2ea90df7c0cc90e1c7151d28aa86d66 469c82796646fd62b39fd760a5bed440022722b6
+          files=(server/inventoryService.mjs server/mcpClient.mjs public/supply-chain.js)
+          backup=$(mktemp -d /opt/goose-fba-backup.XXXXXXXX)
+          cp -a --parents "${files[@]}" "$backup/"
+          echo "Backup $backup"
+          rollback() {
+            trap - ERR
+            cp -a "$backup/server/." server/
+            cp -a "$backup/public/." public/
+            systemctl restart goose-procurement
+            exit 1
+          }
+          trap rollback ERR
+          for f in "${files[@]}"; do
+            cp "$stage/$f" "$f"
+            cmp "$stage/$f" "$f"
+          done
+          systemctl restart goose-procurement
+          curl --retry 6 --retry-connrefused --retry-delay 2 --max-time 5 -fsS http://127.0.0.1:3500/api/health | grep -q '"ok":true'
+          systemctl is-active goose-procurement
+          trap - ERR
+          echo 'FBA patch deployed and healthy'
+          REMOTE
