@@ -17,8 +17,10 @@ test('已建先预占，出库只扣一次，手工计划同店去重',async t=>
   const db=loadDb(),sku='HM100102_PKZH';
   db.warehouse.stockBySku[sku]={physicalQty:166,fbmReserveQty:0};
   let state='WORKING',qty=40,fail=false,id='FBA1';
+  let fallback=false;
   client.callTool=async(name,{toolId,params})=>{
-    if(toolId==='amazon_sc_seller_list') return [{sid:1}];
+    if(toolId==='amazon_sc_seller_list') return fallback ? {list:[]} : [{sid:1}];
+    if(toolId==='ad_auth_shops')return {list:[{profile_id:99},{sid:'1',alias:'Giga'},{sid:1}]};
     if(toolId==='inventory_detail_list') return [{sku,good_num:166}];
     if(toolId==='get_fba_shipment_list'){
       if(fail) throw Error('offline');
@@ -36,6 +38,7 @@ test('已建先预占，出库只扣一次，手工计划同店去重',async t=>
     assert.deepEqual([row.physicalQty,row.fbaPlannedQty,row.availableForFba,row.erpStockQty],[physical,reserved,physical-reserved,166]);
   }
   await check(166,40);
+  fallback=true;
   await check(166,40);
   assert.throws(()=>resolveShipmentAnomaly({shipmentId:id,action:'confirm'}));
   qty=30;await check(166,30);
