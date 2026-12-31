@@ -1,4 +1,4 @@
-name: Deploy FBA reservation patch
+name: Verify deployed FBA reservation patch
 on:
   push:
     branches: [main]
@@ -18,7 +18,7 @@ jobs:
           ref: 6d7d7de831b8ff973d9fb5352a2aefe3e8df7395
           persist-credentials: false
       - run: node --test test/reserve.test.mjs
-      - name: Verify installed version, back up and patch only FBA files
+      - name: Read-only FBA check in isolated storage
         env:
           HOST: ${{ secrets.ALIYUN_HOST }}
           USERNAME: ${{ secrets.ALIYUN_USER }}
@@ -36,7 +36,6 @@ jobs:
           }
           stage=$(remote 'mktemp -d /tmp/goose-fba.XXXXXXXX')
           [[ "$stage" =~ ^/tmp/goose-fba\.[a-zA-Z0-9]{8}$ ]]
-          tar czf - server/inventoryService.mjs server/mcpClient.mjs public/supply-chain.js | remote "tar xzf - -C $stage"
           remote "bash -s -- $stage" <<'REMOTE'
           set -euo pipefail
           stage=$1
@@ -55,31 +54,11 @@ jobs:
           check server/inventoryService.mjs 9589634d04ddce715c92fd7ac861b76da97b1a74 5c393549f9a3e1275d1cd639f8bf1c44e79d911a
           check server/mcpClient.mjs 9eb383a4060cf92af421c773b92ad96172ffb0ae bd1ec0d422cecd61d6545835721379bd3800994a
           check public/supply-chain.js b333517cf2ea90df7c0cc90e1c7151d28aa86d66 469c82796646fd62b39fd760a5bed440022722b6
-          files=(server/inventoryService.mjs server/mcpClient.mjs public/supply-chain.js)
-          backup=$(mktemp -d /opt/goose-fba-backup.XXXXXXXX)
-          cp -a --parents "${files[@]}" "$backup/"
-          echo "Backup $backup"
-          rollback() {
-            trap - ERR
-            cp -a "$backup/server/." server/
-            cp -a "$backup/public/." public/
-            systemctl restart goose-procurement
-            exit 1
-          }
-          trap rollback ERR
-          for f in "${files[@]}"; do
-            cp "$stage/$f" "$f"
-            cmp "$stage/$f" "$f"
-          done
-          systemctl restart goose-procurement
-          curl --retry 6 --retry-connrefused --retry-delay 2 --max-time 5 -fsS http://127.0.0.1:3500/api/health | grep -q '"ok":true'
-          systemctl is-active goose-procurement
-          trap - ERR
-          echo 'FBA patch deployed and healthy'
           mkdir -m 700 "$stage/probe"
-          DATA_DIR="$stage/probe" timeout 150 node --input-type=module 2>/dev/null <<'JS' || echo 'Isolated check unavailable'
+          DATA_DIR="$stage/probe" timeout 150 "/proc/$pid/exe" --input-type=module 2>"$stage/error" <<'JS' || { echo "Probe: failed $?"; grep -Eo '(SyntaxError|TypeError|ReferenceError|ERR_[A-Z_]+|ENOENT|EACCES)' "$stage/error" | head -3 || true; exit 1; }
           import {DATA_DIR} from './server/env.mjs';
           import {LingxingMcpClient} from './server/mcpClient.mjs';
+          console.log('Probe: loaded');
           import {syncWarehouseAndShipmentsFromLingxing as sync} from './server/inventoryService.mjs';
           if(!/^\/tmp\/goose-fba\.[a-zA-Z0-9]{8}\/probe$/.test(DATA_DIR)) process.exit(1);
           const c=new LingxingMcpClient();
