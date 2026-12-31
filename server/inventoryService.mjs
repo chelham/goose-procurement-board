@@ -878,9 +878,24 @@ export async function syncWarehouseAndShipmentsFromLingxing(mcpClient, { daysBac
 
   // 2. Today / Recent FBA Shipments -> Plan-vs-Actual Reconcile -> Residual Stock Snapshot
   try {
-    const shops=extractList(await mcpClient.action('amazon_sc_seller_list',{offset:0,length:50}));
-    const sids=shops.map(r=>String(r.sid||'')).filter(Boolean);
-    if (!sids.length) throw Error('未读取到店铺 SID');
+    // Only use explicit Lingxing SIDs. Advertising profile IDs are not shop IDs.
+    const shops=[];
+    const sources=[];
+    for (const [tool,params] of [['amazon_sc_seller_list',{offset:0,length:50}],['ad_auth_shops',{}]]) {
+      let raw;
+      try { raw=await mcpClient.action(tool,params); }
+      catch { sources.push(tool+' 请求失败'); continue; }
+      const rows=[raw,raw?.list,raw?.data,raw?.data?.list,raw?.records,raw?.shops,raw?.seller_list].find(Array.isArray);
+      for (const row of rows||[]) {
+        const sid=String(row?.sid??'').trim();
+        if (!/^[1-9]\d*$/.test(sid) || shops.some(s=>s.sid===sid)) continue;
+        shops.push({sid,name:row.name||row.alias||row.seller_name||''});
+      }
+      if (shops.length) break;
+      sources.push(tool+(rows?.length?' 缺少有效 SID':' 未返回店铺'));
+    }
+    const sids=shops.map(r=>r.sid);
+    if (!sids.length) throw Error('未读取到店铺 SID，请检查领星店铺授权（'+sources.join('，')+'）');
     const pending=Object.values(db.warehouse.shipmentEvents).filter(e=>e.reconcileStatus==='reserved');
     const since=[startDate,...pending.map(e=>e.date).filter(Boolean)].sort()[0];
     const list=await pages(process.env.LX_TOOL_FBA_SHIPMENTS||'get_fba_shipment_list',{
