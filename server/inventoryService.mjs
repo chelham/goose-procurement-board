@@ -269,6 +269,14 @@ function pushLedger(db, entry) {
  * Compute active FBA planned reservation per SKU across all active (draft / locked) plans.
  * Also returns breakdown by shop so UI can flag multi-shop over-allocation!
  */
+// Plans cover the same units as ERP reservations for the same SKU/shop.
+function openPlanQty(db,plan,row) {
+  const used = Object.values(db.warehouse.shipmentEvents).filter(e=>e.deducted && e.planBatchId===plan.id)
+    .flatMap(e=>e.items).filter(i=>i.sku===row.sku && i.shop===row.shop)
+    .reduce((n,i)=>n+i.qty,0);
+  return Math.max(0,sumRowChannelQty(row)-used);
+}
+
 export function computeActiveFbaPlannedBySku(db) {
   const bySku = {};
   for (const plan of db.fbaPlans || []) {
@@ -276,13 +284,25 @@ export function computeActiveFbaPlannedBySku(db) {
     for (const row of plan.items || []) {
       const sku = String(row.sku || '').trim().toUpperCase();
       if (!sku) continue;
-      const qty = sumRowChannelQty(row);
+      const qty = openPlanQty(db,plan,row);
       if (qty <= 0) continue;
       if (!bySku[sku]) bySku[sku] = { total: 0, byShop: {}, planIds: [] };
       bySku[sku].total += qty;
       const shop = row.shop || 'giga';
       bySku[sku].byShop[shop] = (bySku[sku].byShop[shop] || 0) + qty;
       if (!bySku[sku].planIds.includes(plan.id)) bySku[sku].planIds.push(plan.id);
+    }
+  }
+  for (const ev of Object.values(db.warehouse.shipmentEvents)) {
+    if (ev.deducted || !['reserved','pending_review'].includes(ev.reconcileStatus)) continue;
+    for (const {sku,shop,qty} of ev.items) {
+      const entry = bySku[sku] ||= {total:0,byShop:{},planIds:[]};
+      const groups = entry.erpByShop ||= {};
+      groups[shop] = (groups[shop]||0)+qty;
+      const extra = Math.max(0,groups[shop]-(entry.byShop[shop]||0));
+      entry.byShop[shop] = (entry.byShop[shop]||0)+extra;
+      entry.total += extra;
+      entry.erpQty = (entry.erpQty||0)+qty;
     }
   }
   return bySku;
@@ -575,13 +595,35 @@ export function ingestFbaShipmentEvent(rawShipment, { actor = '领星货件同�
     return { shipment: existing, newlyDeducted: false, newlyFlagged: false };
   }
 
+  const status = String(rawShipment.statusText||'').trim().toUpperCase();
+  if (['CANCELLED','CANCELED','DELETED','已取消','已删除'].includes(status)) {
+    if (!existing) return null;
+    existing.reconcileStatus='cancelled';
+    existing.statusText=status;
+    existing.fetchedAt=nowIso();
+    saveDb();
+    return {shipment:existing};
+  }
+  const dispatched=['SHIPPED','IN_TRANSIT','DELIVERED','CHECKED_IN','RECEIVING','已发货','已出库','运输中'].includes(status);
+  const working=['WORKING','READY_TO_SHIP','CREATED','DRAFT','已创建','待发货','待出库'].includes(status);
+  if (!working && !dispatched && !existing && status==='CLOSED') return null;
+  if (existing?.reconcileStatus==='cancelled') return null;
+
   // Filter & map to Goose-only SKUs
   const mappedItems = [];
   const unmappedMskus = [];
   for (const it of rawShipment.items || []) {
-    const qty = Math.round(Number(it.qty || 0));
-    if (qty <= 0) continue;
-    const resolved = resolveGooseSkuFromMsku(it.msku, it.sku);
+    const qty = Number(it.qty);
+    if (!Number.isSafeInteger(qty) || qty<=0) {
+      if (/HM|IG/i.test(String(it.msku||'')+String(it.sku||''))) throw Error(shipmentId+' 缺少有效数量');
+      continue;
+    }
+    const byMsku = resolveGooseSkuFromMsku(it.msku);
+    const resolved = byMsku?.matchedBy?.endsWith('Msku') ? byMsku : resolveGooseSkuFromMsku(it.msku,it.sku);
+    if (resolved && !catalog[resolved.sku]) {
+      unmappedMskus.push(it.msku||it.sku);
+      continue;
+    }
     if (!resolved) {
       if (/HM|IG/i.test(String(it.msku || '') + String(it.sku || ''))) {
         unmappedMskus.push(String(it.msku || it.sku));
@@ -601,38 +643,22 @@ export function ingestFbaShipmentEvent(rawShipment, { actor = '领星货件同�
     return null; // Purely non-goose shipment
   }
 
-  // Check against active FBA plans (draft/locked)
-  const activePlans = (db.fbaPlans || []).filter((p) => p.status !== 'cancelled' && p.status !== 'shipped');
-  const plannedBySku = {};
-  let matchedPlanId = '';
-  for (const p of activePlans) {
-    for (const row of p.items || []) {
-      const up = String(row.sku || '').toUpperCase();
-      const q = sumRowChannelQty(row);
-      if (q > 0) {
-        plannedBySku[up] = (plannedBySku[up] || 0) + q;
-        if (!matchedPlanId && mappedItems.some((m) => m.sku === up)) {
-          matchedPlanId = p.id;
-        }
-      }
-    }
-  }
-
+  if (unmappedMskus.length && existing?.reconcileStatus==='reserved')
+    throw Error(shipmentId+' 存在未映射 SKU，保留原预占');
   const diffReasons = [];
-  if (unmappedMskus.length) {
-    diffReasons.push(`存在未映射 MSKU：${unmappedMskus.join(', ')}`);
-  }
-
-  for (const item of mappedItems) {
-    const st = db.warehouse.stockBySku[item.sku] || { physicalQty: 0 };
-    const planQty = Number(plannedBySku[item.sku] || 0);
-    if (planQty === 0) {
-      diffReasons.push(`${item.sku} 实发 ${item.qty} 件，但当前无对应 FBA 计划（防领星出库错单）`);
-    } else if (item.qty > planQty) {
-      diffReasons.push(`${item.sku} 领星实发 ${item.qty} > 计划 ${planQty} 件（超发 +${item.qty - planQty}）`);
-    }
-    if (item.qty > Number(st.physicalQty || 0)) {
-      diffReasons.push(`${item.sku} 领星实发 ${item.qty} > 国内仓实物库存 ${Number(st.physicalQty || 0)} 件`);
+  if (unmappedMskus.length) diffReasons.push('未映射 MSKU：'+unmappedMskus.join(', '));
+  if (!working && !dispatched) diffReasons.push('出库状态需核对：'+(status||'未知'));
+  const activePlans = db.fbaPlans.filter(p=>!['cancelled','shipped'].includes(p.status));
+  const totals = new Map();
+  for (const item of mappedItems) totals.set(item.sku,(totals.get(item.sku)||0)+item.qty);
+  const matches = activePlans.filter(p=>mappedItems.length && mappedItems.every(item=>
+    p.items.some(r=>r.sku===item.sku && r.shop===item.shop && openPlanQty(db,p,r)>=totals.get(item.sku))));
+  const matchedPlanId = matches.length===1 ? matches[0].id : '';
+  if (dispatched) {
+    if (rawShipment.unverifiedDispatch) diffReasons.push('缺少实际发货数量，请核对');
+    if (!matchedPlanId) diffReasons.push('无唯一足量的同店铺出库计划，请仓管复核');
+    for (const [sku,qty] of totals) {
+      if (qty>Number(db.warehouse.stockBySku[sku]?.physicalQty||0)) diffReasons.push(sku+' 实发超过库存');
     }
   }
 
@@ -647,7 +673,8 @@ export function ingestFbaShipmentEvent(rawShipment, { actor = '领星货件同�
     unmappedMskus,
     planBatchId: matchedPlanId,
     diffReasons,
-    reconcileStatus: diffReasons.length === 0 ? 'auto_matched' : 'pending_review',
+    reconcileStatus: diffReasons.length ? 'pending_review' : working ? 'reserved' : 'auto_matched',
+    dispatched:dispatched && !rawShipment.unverifiedDispatch,
     deducted: false,
     fetchedAt: nowIso(),
     resolvedBy: '',
@@ -656,15 +683,14 @@ export function ingestFbaShipmentEvent(rawShipment, { actor = '领星货件同�
   };
 
   let newlyDeducted = false;
-  if (diffReasons.length === 0 && mappedItems.length > 0) {
+  db.warehouse.shipmentEvents[shipmentId] = event;
+  if (dispatched && !diffReasons.length && mappedItems.length) {
     applyShipmentDeduction(db, event, actor);
     newlyDeducted = true;
   }
 
-  db.warehouse.shipmentEvents[shipmentId] = event;
-
   // Backfill shipmentId into matched FBA plan
-  if (matchedPlanId) {
+  if (matchedPlanId && dispatched) {
     const plan = db.fbaPlans.find((p) => p.id === matchedPlanId);
     if (plan) {
       plan.linkedShipments = plan.linkedShipments || [];
@@ -734,11 +760,17 @@ export function resolveShipmentAnomaly({ shipmentId, action, note = '', actor = 
   const db = loadDb();
   const event = db.warehouse.shipmentEvents[String(shipmentId || '').trim()];
   if (!event) throw new Error(`未找到货件记录：${shipmentId}`);
+  if (event.reconcileStatus!=='pending_review') throw Error('仅允许复核待处理货件');
   if (event.deducted && action === 'confirm') {
     throw new Error('该货件已扣减过库存，无需重复确认');
   }
 
   if (action === 'confirm') {
+    if (!event.dispatched || event.unmappedMskus?.length) throw Error('请先同步已出库状态和完整明细');
+    for (const item of event.items) {
+      const qty=event.items.filter(i=>i.sku===item.sku).reduce((n,i)=>n+i.qty,0);
+      if (qty>Number(db.warehouse.stockBySku[item.sku]?.physicalQty||0)) throw Error('实物库存不足，请先盘点');
+    }
     event.reconcileStatus = 'confirmed';
     event.resolveNote = String(note || '仓管核对实发无误，确认扣账').slice(0, 160);
     applyShipmentDeduction(db, event, actor);
@@ -782,6 +814,7 @@ export async function syncWarehouseAndShipmentsFromLingxing(mcpClient, { daysBac
     ok: true,
     erpStockUpdated: 0,
     shipmentsFetched: 0,
+    shipmentsReserved: 0,
     shipmentsAutoDeducted: 0,
     shipmentsFlagged: 0,
     fbmDeductedQty: 0,
@@ -796,20 +829,39 @@ export async function syncWarehouseAndShipmentsFromLingxing(mcpClient, { daysBac
     return [];
   };
 
-  // 1. Local Warehouse Book Stock (for comparison — never blindly overwrites physicalQty unless physicalQty never initialized and erp > 0)
+  // Validate and finish paging before applying any returned rows.
+  async function pages(id, params, strings=false) {
+    const all=[], seen=new Set();
+    for (let offset=0;offset<50000;offset+=200) {
+      const res=await mcpClient.action(id,{...params,offset:strings?String(offset):offset,length:strings?'200':200});
+      const rows=[res,res?.list,res?.data,res?.records].find(Array.isArray);
+      if (!rows || res?.error || rows.some(r=>!r || typeof r!=='object')) throw Error(id+' 返回格式异常');
+      const signature=JSON.stringify(rows);
+      if (rows.length && seen.has(signature)) throw Error(id+' 分页重复');
+      seen.add(signature);
+      all.push(...rows);
+      if (rows.length<200) {
+        if (Number(res.total)>all.length) throw Error(id+' 返回不完整');
+        return all;
+      }
+    }
+    throw Error(id+' 超出分页限制');
+  }
+
+  // Book stock is a comparison only. Never seed or overwrite a physical count from ERP availability.
   try {
-    const customTool = process.env.LX_TOOL_WAREHOUSE_INV || '';
-    const { data } = await mcpClient.actionFirstWorking(
-      'warehouse_inv',
-      [customTool, 'warehouse_inventory_details', 'inventory_details', 'storage_inventory_details', 'local_inventory_list'],
-      () => ({ offset: 0, length: 500 })
-    );
-    const list = extractList(data);
+    const list=[];
+    for (const prefix of ['HM','IG']) {
+      const rows=await pages(process.env.LX_TOOL_WAREHOUSE_INV||'inventory_detail_list',{search_field:'sku',search_value:prefix});
+      list.push(...rows.filter(r=>String(r.sku||r.local_sku||'').trim().toUpperCase().startsWith(prefix)));
+    }
+    if (!list.length) throw Error('未读取到鹅服库存，保留上次账面数');
     const erpSumBySku = {};
     for (const r of list) {
       const sku = String(r.sku || r.local_sku || '').trim().toUpperCase();
       if (!isGooseSku(sku)) continue;
-      const qty = Number(r.product_valid_num ?? r.available_qty ?? r.good_num ?? r.quantity ?? r.stock_num ?? 0);
+      const qty = Number(r.good_num ?? r.product_valid_num ?? r.available_qty ?? r.quantity ?? r.stock_num ?? NaN);
+      if (!Number.isFinite(qty)) throw Error(sku+" 库存字段无效");
       erpSumBySku[sku] = (erpSumBySku[sku] || 0) + (Number.isFinite(qty) ? Math.round(qty) : 0);
     }
     const ts = nowIso();
@@ -817,10 +869,6 @@ export async function syncWarehouseAndShipmentsFromLingxing(mcpClient, { daysBac
       const st = ensureStockEntry(db, sku);
       st.erpStockQty = erpQty;
       st.erpSyncedAt = ts;
-      // Only bootstrap physicalQty on first-ever sync if never counted and no ledger history exists
-      if (!st.lastCountedAt && Number(st.physicalQty || 0) === 0 && erpQty > 0 && !db.warehouse.ledger.some((l) => l.sku === sku)) {
-        st.physicalQty = erpQty;
-      }
       summary.erpStockUpdated++;
     }
     db.warehouse.lastWarehouseSyncAt = ts;
@@ -830,36 +878,55 @@ export async function syncWarehouseAndShipmentsFromLingxing(mcpClient, { daysBac
 
   // 2. Today / Recent FBA Shipments -> Plan-vs-Actual Reconcile -> Residual Stock Snapshot
   try {
-    const customTool = process.env.LX_TOOL_FBA_SHIPMENTS || '';
-    const { data } = await mcpClient.actionFirstWorking(
-      'fba_shipments',
-      [customTool, 'fba_shipment_list', 'fba_shipment_page_list', 'fba_delivery_order_list', 'shipment_list', 'sta_shipment_list'],
-      () => ({
-        offset: 0,
-        length: 200,
-        start_date: startDate,
-        end_date: today,
-      })
-    );
-    const list = extractList(data);
-    const newlyAutoIds = [];
+    const shops=extractList(await mcpClient.action('amazon_sc_seller_list',{offset:0,length:50}));
+    const sids=shops.map(r=>String(r.sid||'')).filter(Boolean);
+    if (!sids.length) throw Error('未读取到店铺 SID');
+    const pending=Object.values(db.warehouse.shipmentEvents).filter(e=>e.reconcileStatus==='reserved');
+    const since=[startDate,...pending.map(e=>e.date).filter(Boolean)].sort()[0];
+    const list=await pages(process.env.LX_TOOL_FBA_SHIPMENTS||'get_fba_shipment_list',{
+      search_field_time:'create_date',start_date:since,end_date:today,sids:sids.join(','),
+      sort_field:'create_date', sort_type:'desc', 'shipment_status[]':'', is_closed:'', is_sta:'',
+      mids:'', application_diff:'', received_diff:'', application_received_diff:'',
+      is_relate_packing_task_sn:'', has_shipto_address:'', is_shipto_diff:'',
+      is_add_tracking:'', is_update_shipment_tracking_no:'', search_field:'',
+      is_relate_shipment:'', is_uploaded_box:'', 'seniorSearchList[]':''
+    },true);
+    const seenIds=new Set();
+    const fbaWarningsBefore = summary.warnings.length;
+
     for (const sh of list) {
       const sid = String(sh.shipment_id || sh.shipment_sn || sh.order_sn || sh.id || '').trim();
-      if (!sid) continue;
+      if (!sid) throw Error('货件缺少编号');
+      if (seenIds.has(sid)) continue;
+      seenIds.add(sid);
       const rawItems = Array.isArray(sh.item_list)
         ? sh.item_list
         : (Array.isArray(sh.items) ? sh.items : (Array.isArray(sh.product_list) ? sh.product_list : []));
+      const state=String(sh.shipment_status || sh.status_text || sh.status || '').trim().toUpperCase();
+      if (!rawItems.length && !['CANCELLED','CANCELED','DELETED','CLOSED','已取消','已删除'].includes(state)) {
+        summary.warnings.push(sid+' 缺少货件明细，请检查领星返回字段');
+        continue;
+      }
+      const preShip = ['WORKING','READY_TO_SHIP','CREATED','DRAFT','已创建','待发货','待出库'].includes(state);
       const items = rawItems.map((it) => ({
         msku: String(it.msku || it.seller_sku || '').trim(),
         sku: String(it.sku || it.local_sku || '').trim(),
-        qty: Number(it.quantity_shipped ?? it.shipped_num ?? it.num ?? it.quantity ?? 0),
+        qty: preShip ? Number(it.quantity_shipped)||Number(it.quantity_planned||it.quantity||it.num||it.shipped_num)
+          : Number(it.quantity_shipped ?? it.shipped_num ?? it.num ?? it.quantity ?? 0),
       }));
-      const storeName = String(sh.seller_name || sh.store_name || sh.shop_name || '').toLowerCase();
-      const shop = storeName.includes('ingozen') || storeName.includes('积家') ? 'ingozen' : 'giga';
-      const res = ingestFbaShipmentEvent(
+      const storeName = String(sh.seller_name || sh.store_name || sh.shop_name || shops.find(r=>String(r.sid)===String(sh.sid))?.name || '').toLowerCase();
+      const shop = /ingozen|积家/.test(storeName) ? 'ingozen' : /giga|和睦/.test(storeName) ? 'giga' : '';
+      if (items.some(i=>/HM|IG/i.test(i.msku+i.sku) && (!Number.isSafeInteger(i.qty)||i.qty<=0)) && !/CANCEL|DELETED|已取消|已删除/.test(state)) {
+        summary.warnings.push(sid+' 数量不明确，未变动库存');
+        continue;
+      }
+      let res;
+      try {
+        res = ingestFbaShipmentEvent(
         {
           shipmentId: sid,
-          date: String(sh.shipped_time || sh.create_time || sh.gmt_create || today).slice(0, 10),
+          unverifiedDispatch:rawItems.some(it=>it.quantity_shipped==null && it.shipped_num==null),
+          date: String(sh.create_date || sh.shipped_time || sh.create_time || sh.gmt_create || today).slice(0, 10),
           shop,
           destination: String(sh.destination_fulfillment_center_id || sh.destination || sh.warehouse_code || ''),
           channel: String(sh.logistics_channel_name || sh.channel_name || ''),
@@ -868,16 +935,24 @@ export async function syncWarehouseAndShipmentsFromLingxing(mcpClient, { daysBac
         },
         { actor }
       );
+      } catch (err) {
+        if (!err.message.includes('保留原预占')) throw err;
+        summary.warnings.push(err.message);
+        continue;
+      }
       if (res) {
         summary.shipmentsFetched++;
+        if (res.shipment.reconcileStatus==='reserved') summary.shipmentsReserved++;
+        if (res.shipment.unmappedMskus?.length) summary.warnings.push(sid+' 有未匹配 MSKU');
         if (res.newlyDeducted) {
           summary.shipmentsAutoDeducted++;
-          newlyAutoIds.push(sid);
+
         }
         if (res.newlyFlagged) summary.shipmentsFlagged++;
       }
     }
-    db.warehouse.lastShipmentSyncAt = nowIso();
+    if (pending.some(e=>!seenIds.has(e.shipmentId))) summary.warnings.push('部分未发货件本轮未返回，保留原预占');
+    if (summary.warnings.length===fbaWarningsBefore) db.warehouse.lastShipmentSyncAt = nowIso();
   } catch (err) {
     summary.warnings.push(`FBA 货件同步提示：${err.message}`);
   }
@@ -1188,6 +1263,7 @@ export function getWarehousePayload() {
         physicalQty,
         fbmReserveQty,
         fbaPlannedQty,
+        erpReservedQty:fbaPlanInfo.erpQty||0,
         fbaPlannedByShop: fbaPlanInfo.byShop,
         availableForFba,
         overAllocated: availableForFba < 0,

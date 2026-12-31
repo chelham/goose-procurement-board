@@ -156,7 +156,7 @@
     const kpiHtml = '<div class="kpi-grid" style="grid-template-columns:repeat(6,minmax(0,1fr))">'
       + '<div class="stat-box"><div class="l">国内仓实物总库存</div><div class="v tnum">' + Number(s.totalPhysicalQty || 0).toLocaleString('en-US') + '</div><div class="sub">有库存 ' + (s.inStockSkus || 0) + ' / ' + (s.totalSkus || 0) + ' 款鹅服</div></div>'
       + '<div class="stat-box"><div class="l">FBM 安全预留池</div><div class="v tnum tt">' + Number(s.totalFbmReserveQty || 0).toLocaleString('en-US') + '</div><div class="sub">国内直发预留保护</div></div>'
-      + '<div class="stat-box"><div class="l">FBA 计划预占</div><div class="v tnum" style="color:var(--in)">' + Number(s.totalFbaPlannedQty || 0).toLocaleString('en-US') + '</div><div class="sub">跨店汇总锁定</div></div>'
+      + '<div class="stat-box"><div class="l">FBA 计划预占</div><div class="v tnum" style="color:var(--in)">' + Number(s.totalFbaPlannedQty || 0).toLocaleString('en-US') + '</div><div class="sub">同店同 SKU 取计划余量与货件预占较大值</div></div>'
       + '<div class="stat-box"><div class="l">当地可分配余留</div><div class="v tnum tok">' + Number(s.totalFreeQty || 0).toLocaleString('en-US') + '</div><div class="sub">' + (s.overAllocatedCount > 0 ? ('<span class="td b">⚠️ ' + s.overAllocatedCount + ' 款超分</span>') : '余留充足无超分') + '</div></div>'
       + '<div class="stat-box" style="' + (s.pendingAnomalyCount > 0 ? 'border-color:#FDA29B;background:var(--dg-bg)' : '') + '"><div class="l">待复核领星出库异常</div><div class="v tnum ' + (s.pendingAnomalyCount > 0 ? 'td' : 'tok') + '">' + (s.pendingAnomalyCount || 0) + '</div><div class="sub">差异货件自动拦截</div></div>'
       + '<div class="stat-box"><div class="l">ERP 账实差异款</div><div class="v tnum ' + (s.erpMismatchCount > 0 ? 'tw' : '') + '">' + (s.erpMismatchCount || 0) + '</div><div class="sub">领星同步 ' + fmtTimeShort(d.lastWarehouseSyncAt) + '</div></div>'
@@ -182,7 +182,7 @@
             + '<span class="sub">' + scEsc(a.date) + '</span></div>'
             + (canWh
               ? ('<div class="row-w">'
-                + '<button class="btn btn-sm btn-p" onclick="SC_API.resolveAnomaly(\'' + scEsc(a.shipmentId) + '\',\'confirm\')">✅ 按实发确认扣账并记余留</button>'
+                + (a.dispatched && !a.unmappedMskus?.length ? '<button class="btn btn-sm btn-p" onclick="SC_API.resolveAnomaly(\'' + scEsc(a.shipmentId) + '\',\'confirm\')">✅ 按实发确认扣账并记余留</button>' : '')
                 + '<button class="btn btn-sm" style="color:var(--dg);border-color:#FDA29B" onclick="SC_API.resolveAnomaly(\'' + scEsc(a.shipmentId) + '\',\'ignore_error\')">🚫 标记领星出库错误(不扣)</button>'
                 + '</div>')
               : '<span class="sub">请【仓管】或【管理员】登录后复核</span>')
@@ -280,7 +280,7 @@
             + '<td>' + (canFbm
               ? ('<input type="number" min="0" class="ctl tnum" style="width:74px" value="' + it.fbmReserveQty + '" onchange="SC_API.saveFbmReserve(\'' + scEsc(it.sku) + '\', this.value)" />')
               : ('<span class="tnum b tt">' + it.fbmReserveQty + '</span>')) + '</td>'
-            + '<td class="tnum">' + (it.fbaPlannedQty > 0 ? ('<span class="b" style="color:var(--in)">' + it.fbaPlannedQty + '</span><div class="sub" style="font-size:10.5px">' + scEsc(shopSplit) + '</div>') : '<span class="sub">0</span>') + '</td>'
+            + '<td class="tnum">' + (it.fbaPlannedQty > 0 ? ('<span class="b" style="color:var(--in)">' + it.fbaPlannedQty + '</span><div class="sub" style="font-size:10.5px">' + scEsc(shopSplit) + (it.erpReservedQty ? '<br>含领星 ' + it.erpReservedQty + ' 件' : '') + '</div>') : '<span class="sub">0</span>') + '</td>'
             + '<td class="tnum b" style="font-size:14px;color:' + (it.overAllocated ? 'var(--dg)' : 'var(--ok)') + '">' + it.availableForFba + (it.overAllocated ? '<div class="td" style="font-size:10.5px">超分配!</div>' : '') + '</td>'
             + '<td class="tnum">' + (it.incomingPoQty > 0 ? ('<span class="tag tag-ac">+' + it.incomingPoQty + '</span>') : '<span class="sub">-</span>') + '</td>'
             + '<td class="tnum">' + (it.todayFbaShipped || it.todayFbmShipped ? ('FBA ' + it.todayFbaShipped + ' / FBM ' + it.todayFbmShipped) : '<span class="sub">-</span>') + '</td>'
@@ -316,7 +316,9 @@
       bodyHtml = '<div class="card"><div class="c-head"><h2>🚚 领星 FBA 货件抓取与对账记录（共 ' + shs.length + ' 笔）</h2></div>'
         + '<div class="tw"><table class="ct"><thead><tr><th>货件号</th><th>日期</th><th>店铺/目的仓</th><th>包含鹅服 SKU</th><th>对账状态</th><th>备注/异常说明</th></tr></thead><tbody>'
         + (shs.length ? shs.map(function (sh) {
-          const stTag = sh.reconcileStatus === 'auto_matched' ? '<span class="tag tag-ok">自动匹配已扣账</span>'
+          const stTag = sh.reconcileStatus === 'reserved' ? '<span class="tag tag-in">已建货件 · 预占未出库</span>'
+            : sh.reconcileStatus === 'cancelled' ? '<span class="tag tag-n">已取消 · 已释放</span>'
+            : sh.reconcileStatus === 'auto_matched' ? '<span class="tag tag-ok">自动匹配已扣账</span>'
             : sh.reconcileStatus === 'confirmed' ? '<span class="tag tag-ac">仓管确认扣账</span>'
             : sh.reconcileStatus === 'ignored_erp_error' ? '<span class="tag tag-n">已标记ERP错误(未扣)</span>'
             : '<span class="tag tag-dg">待仓管复核</span>';
@@ -632,7 +634,7 @@
         if (r.fbaPlans) SC.planData = Object.assign({ session: SC.planData?.session }, r.fbaPlans);
         updateTabBadges();
         renderWarehouse();
-        scToast('✅ 领星同步完成：自动扣账 ' + (r.shipmentsAutoDeducted || 0) + ' 票，拦截异常 ' + (r.shipmentsFlagged || 0) + ' 票，FBM 扣减 ' + (r.fbmDeductedQty || 0) + ' 件');
+        scToast((r.warnings?.length ? '⚠️ 同步有异常，请查看提示。' : '✅ 同步完成。') + ' 预占 ' + (r.shipmentsReserved || 0) + ' 票，自动扣账 ' + (r.shipmentsAutoDeducted || 0) + ' 票，拦截异常 ' + (r.shipmentsFlagged || 0) + ' 票，FBM 扣减 ' + (r.fbmDeductedQty || 0) + ' 件');
       } catch (err) {
         scToast('❌ 同步失败：' + err.message);
       } finally {
