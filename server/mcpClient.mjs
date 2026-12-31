@@ -7,6 +7,7 @@ const READ_ONLY_TOOL_ALLOWLIST = new Set([
   'products_list',
   'erp_listing',
   'amazon_sc_seller_list',
+  'ad_auth_shops',
   // Local Warehouse Inventory (strictly read-only)
   'inventory_detail_list',
   'get_fba_shipment_list',
